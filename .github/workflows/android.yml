@@ -1,1 +1,256 @@
 
+name: Ma Messagerie APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Creer application
+        run: |
+          mkdir -p app/src/main/java/fr/mamessagerie
+          mkdir -p app/src/main/assets
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+            repositories {
+              google()
+              mavenCentral()
+              gradlePluginPortal()
+            }
+          }
+          dependencyResolutionManagement {
+            repositories {
+              google()
+              mavenCentral()
+            }
+          }
+          rootProject.name = 'MaMessagerie'
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+            id 'com.android.application' version '8.7.3'
+          }
+          android {
+            namespace 'fr.mamessagerie'
+            compileSdk 35
+            defaultConfig {
+              applicationId 'fr.mamessagerie'
+              minSdk 26
+              targetSdk 34
+              versionCode 1
+              versionName '0.2'
+            }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Ma Messagerie"
+              android:allowBackup="false"
+              android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity"
+                android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/fr/mamessagerie/MainActivity.java <<'EOF'
+          package fr.mamessagerie;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+
+          public class MainActivity extends Activity {
+            @Override
+            public void onCreate(Bundle b) {
+              super.onCreate(b);
+              WebView w = new WebView(this);
+              w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setAllowFileAccess(false);
+              w.getSettings().setAllowContentAccess(false);
+              setContentView(w);
+              w.loadUrl("file:///android_asset/index.html");
+            }
+          }
+          EOF
+
+          cat > app/src/main/assets/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="fr">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>
+          *{box-sizing:border-box}
+          body{margin:0;font:14px Arial;background:#fff;color:#222}
+          header{background:#174a7e;color:white;padding:14px;display:flex;align-items:center;gap:12px}
+          header strong{flex:1}
+          button{cursor:pointer;border:0;padding:10px;border-radius:6px}
+          header button{background:#ffffff22;color:white}
+          input,textarea,select{width:100%;padding:10px;border:1px solid #ccc;border-radius:5px}
+          main{display:flex;height:calc(100dvh - 65px)}
+          nav{width:22%;overflow:auto;background:#f0f3f7;padding:8px}
+          #messages{width:28%;overflow:auto;border-right:1px solid #ddd}
+          #preview{width:50%;overflow:auto;padding:16px}
+          nav button{display:block;width:100%;text-align:left;background:transparent}
+          nav h4{margin:16px 5px 5px;color:#174a7e}
+          .mail{padding:12px;border-bottom:1px solid #ddd;cursor:pointer}
+          .mail small{color:#777}
+          .active{background:#dceafa!important}
+          .hidden{display:none!important}
+          main.no-nav #messages{width:50%}
+          main.no-nav #preview{width:50%}
+          .blue{background:#174a7e;color:white}
+          .toolbar{display:flex;gap:6px;flex-wrap:wrap}
+          @media(max-width:599px){
+          nav{position:absolute;z-index:5;width:75%;height:85vh;box-shadow:2px 2px 10px #aaa}
+          #messages,main.no-nav #messages{width:100%}
+          #preview,main.no-nav #preview{display:none;width:100%}
+          main.reading #messages{display:none}
+          main.reading #preview{display:block}
+          }
+          @media(min-width:600px){#back{display:none}}
+          </style>
+          </head>
+          <body>
+          <header>
+          <button onclick="toggleNav()">☰</button>
+          <strong>Ma Messagerie</strong>
+          <button onclick="compose()">＋</button>
+          </header>
+          <main id="layout">
+          <nav id="nav"></nav>
+          <section id="messages">
+          <div style="padding:8px">
+          <input placeholder="Rechercher..." oninput="search=this.value;render()">
+          <h4 id="title"></h4>
+          </div>
+          <div id="list"></div>
+          </section>
+          <article id="preview"></article>
+          </main>
+          <script>
+          let account='Tous',folder='Réception',search='',selected=null;
+          const accounts=['Orange','Gmail','iCloud'];
+          const folders=['Réception','Envoyés','Boîte d’envoi','Brouillons','Archives','Favoris','Spam','Corbeille','Tous les messages'];
+          const personal={Orange:['Famille','Factures'],Gmail:['Personnel','Travail'],iCloud:['Voyages','Documents']};
+          let mails=[
+          {id:1,a:'Orange',f:'Réception',from:'EDF',s:'Votre facture d’électricité',b:'Bonjour,\nVotre nouvelle facture est disponible.\nCordialement, EDF.',star:true},
+          {id:2,a:'Gmail',f:'Réception',from:'Jean Martin',s:'Documents du rendez-vous',b:'Bonjour,\nVoici les documents demandés.'},
+          {id:3,a:'iCloud',f:'Réception',from:'Apple',s:'Informations de votre compte',b:'Bonjour,\nVoici les informations de votre compte.'},
+          {id:4,a:'Orange',f:'Réception',from:'Orange',s:'Votre facture mobile',b:'Votre facture est disponible.'},
+          {id:5,a:'Gmail',f:'Réception',from:'Michel',s:'Photos du week-end',b:'Salut ! Voici les photos du week-end.'},
+          {id:6,a:'Orange',f:'Factures',from:'EDF',s:'Ancienne facture',b:'Facture du mois précédent.'}
+          ];
+          function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+          function toggleNav(){
+          document.getElementById('nav').classList.toggle('hidden');
+          document.getElementById('layout').classList.toggle('no-nav');
+          }
+          function choose(a,f){
+          account=a;folder=f;selected=null;
+          document.getElementById('layout').classList.remove('reading');
+          if(innerWidth<600){document.getElementById('nav').classList.add('hidden')}
+          render();
+          }
+          function navigation(){
+          let n=document.getElementById('nav');n.innerHTML='';
+          function add(label,a,f){
+          let b=document.createElement('button');b.textContent=label;
+          if(account===a&&folder===f)b.className='active';
+          b.onclick=()=>choose(a,f);n.appendChild(b);
+          }
+          add('Tous les comptes','Tous','Réception');
+          folders.forEach(f=>add(f,'Tous',f));
+          accounts.forEach(a=>{
+          let h=document.createElement('h4');h.textContent=a;n.appendChild(h);
+          folders.forEach(f=>add(f,a,f));
+          personal[a].forEach(f=>add('📁 '+f,a,f));
+          });
+          }
+          function visible(){
+          return mails.filter(m=>(account==='Tous'||m.a===account)&&(folder==='Tous les messages'||(folder==='Favoris'?m.star:m.f===folder))&&(m.from+' '+m.s).toLowerCase().includes(search.toLowerCase()));
+          }
+          function render(){
+          navigation();
+          document.getElementById('title').textContent=account+' · '+folder;
+          let list=document.getElementById('list');list.innerHTML='';
+          let v=visible();
+          if(!v.some(m=>m.id===selected))selected=v[0]?.id||null;
+          v.forEach(m=>{
+          let d=document.createElement('div');d.className='mail '+(selected===m.id?'active':'');
+          d.innerHTML='<b>'+esc(m.from)+'</b><p>'+esc(m.s)+'</p><small>'+esc(m.a)+'</small>';
+          d.onclick=()=>{selected=m.id;document.getElementById('layout').classList.add('reading');render()};
+          list.appendChild(d);
+          });
+          if(!v.length)list.textContent='Aucun message';
+          show();
+          }
+          function show(){
+          let p=document.getElementById('preview'),m=mails.find(x=>x.id===selected);
+          if(!m){p.textContent='Aucun message sélectionné';return}
+          p.innerHTML='<button id="back" onclick="back()">← Retour</button><h2>'+esc(m.s)+'</h2><p>De : '+esc(m.from)+'</p><small>'+esc(m.a)+'</small><hr><p style="white-space:pre-wrap">'+esc(m.b)+'</p><hr><div class="toolbar"><button onclick="compose(true)">Répondre</button><button onclick="move(1)">Archiver</button><button onclick="move(2)">Supprimer</button><button onclick="star()">★</button></div><p>Déplacer vers :</p><select id="destination"></select><button onclick="move(3)">Déplacer</button><p><small>Message fictif</small></p>';
+          let s=document.getElementById('destination');
+          [...folders,...personal[m.a]].filter(f=>!['Favoris','Tous les messages'].includes(f)).forEach(f=>s.add(new Option(f,f)));
+          }
+          function back(){document.getElementById('layout').classList.remove('reading')}
+          function move(n){
+          let m=mails.find(x=>x.id===selected);if(!m)return;
+          m.f=n===1?'Archives':n===2?'Corbeille':document.getElementById('destination').value;
+          selected=null;back();render();
+          }
+          function star(){let m=mails.find(x=>x.id===selected);if(m)m.star=!m.star;render()}
+          function compose(reply=false){
+          let m=mails.find(x=>x.id===selected);
+          document.getElementById('layout').classList.add('reading');
+          document.getElementById('preview').innerHTML='<h2>Nouveau message</h2><p>Compte</p><select id="sender"><option>Orange</option><option>Gmail</option><option>iCloud</option></select><p>Destinataire</p><input id="to"><p>Objet</p><input id="subject"><p>Message</p><textarea id="body" rows="8"></textarea><p class="toolbar"><button class="blue" onclick="save(true)">Envoyer (simulation)</button><button onclick="save(false)">Brouillon</button><button onclick="back();render()">Annuler</button></p>';
+          if(reply&&m){document.getElementById('to').value=m.from;document.getElementById('subject').value='Re: '+m.s;document.getElementById('sender').value=m.a}
+          }
+          function save(send){
+          let a=document.getElementById('sender').value;
+          let f=send?'Envoyés':'Brouillons';
+          mails.push({id:Date.now(),a:a,f:f,from:'Moi',s:document.getElementById('subject').value,b:document.getElementById('body').value});
+          choose(a,f);
+          }
+          if(innerWidth<600)document.getElementById('nav').classList.add('hidden');
+          render();
+          </script>
+          </body>
+          </html>
+          EOF
+
+      - name: Installer SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Compiler APK
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Publier APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaMessagerie
+          path: app/build/outputs/apk/debug/app-debug.apk
