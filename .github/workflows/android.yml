@@ -51,7 +51,7 @@ jobs:
           package fr.mamessagerie;
           import android.app.*; import android.os.*; import android.content.*; import android.webkit.*; import android.security.keystore.*; import android.util.Base64;
           import java.security.KeyStore; import javax.crypto.*; import javax.crypto.spec.GCMParameterSpec;
-          import java.util.*; import java.util.concurrent.*; import javax.mail.*; import javax.mail.internet.*; import com.sun.mail.imap.IMAPFolder; import org.json.*;
+          import java.util.*; import java.util.concurrent.*; import javax.mail.*; import javax.mail.Message; import javax.mail.internet.*; import com.sun.mail.imap.IMAPFolder; import org.json.*;
           public class MainActivity extends Activity {
            WebView w; ExecutorService worker=Executors.newSingleThreadExecutor(); JSONArray accounts=new JSONArray();
            public void onCreate(Bundle b){super.onCreate(b); try{String s=getPreferences(0).getString("accounts","");if(!s.isEmpty())accounts=new JSONArray(decrypt(s));}catch(Exception e){accounts=new JSONArray();}
