@@ -243,10 +243,11 @@ jobs:
           </html>
           EOF
 
-      - uses: android-actions/setup-android@v3
-
       - name: Installer SDK
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Compiler APK
         run: gradle :app:assembleDebug --no-daemon
