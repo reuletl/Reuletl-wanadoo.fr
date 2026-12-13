@@ -1,13 +1,10 @@
 name: Ma Messagerie APK
-
 on:
   workflow_dispatch:
   push:
     branches: [main]
-
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,883 +13,108 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
       - name: Creer application
         run: |
-          mkdir -p app/src/main/java/fr/mamessagerie
-          mkdir -p app/src/main/assets
-
+          mkdir -p .
           cat > settings.gradle <<'EOF'
-          pluginManagement {
-            repositories {
-              google()
-              mavenCentral()
-              gradlePluginPortal()
-            }
-          }
-          dependencyResolutionManagement {
-            repositories {
-              google()
-              mavenCentral()
-            }
-          }
-          rootProject.name = 'MaMessagerie'
-          include ':app'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name='MaMessagerie'
+          include ':app' 
           EOF
-
+          mkdir -p app
           cat > app/build.gradle <<'EOF'
-          plugins {
-            id 'com.android.application' version '8.7.3'
-          }
+          plugins { id 'com.android.application' version '8.7.3' }
           android {
-            namespace 'fr.mamessagerie'
-            compileSdk 35
-            defaultConfig {
-              applicationId 'fr.mamessagerie'
-              minSdk 26
-              targetSdk 34
-              versionCode 2
-              versionName '0.3'
-            }
+           namespace 'fr.mamessagerie'
+           compileSdk 35
+           defaultConfig { applicationId 'fr.mamessagerie'; minSdk 26; targetSdk 34; versionCode 4; versionName '0.5' }
+           packaging { resources { excludes += ['META-INF/LICENSE*','META-INF/NOTICE*','META-INF/DEPENDENCIES'] } }
           }
+          dependencies { implementation 'com.sun.mail:android-mail:1.6.7'; implementation 'com.sun.mail:android-activation:1.6.7' }
           EOF
-
+          mkdir -p app/src/main
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application
-              android:label="Ma Messagerie"
-              android:allowBackup="false"
-              android:theme="@android:style/Theme.Material.Light.NoActionBar">
-              <activity
-                android:name=".MainActivity"
-                android:exported="true"
-                android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
-                <intent-filter>
-                  <action android:name="android.intent.action.MAIN"/>
-                  <category android:name="android.intent.category.LAUNCHER"/>
-                </intent-filter>
-              </activity>
-            </application>
-          </manifest>
+          <uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+          <application android:label="Ma Messagerie" android:icon="@drawable/logo" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar"><activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>
           EOF
-
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/logo.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#174a7e" android:pathData="M20,4 H88 Q104,4 104,20 V88 Q104,104 88,104 H20 Q4,104 4,88 V20 Q4,4 20,4 Z"/><path android:fillColor="#ffffff" android:pathData="M17,38 H91 V83 H17 Z"/><path android:strokeColor="#168af1" android:strokeWidth="4" android:pathData="M17,38 L54,65 L91,38 M17,83 L42,57 M91,83 L66,57"/></vector>
+          EOF
+          mkdir -p app/src/main/java/fr/mamessagerie
           cat > app/src/main/java/fr/mamessagerie/MainActivity.java <<'EOF'
           package fr.mamessagerie;
-
-          import android.app.Activity;
-          import android.os.Bundle;
-          import android.webkit.WebView;
-
+          import android.app.*; import android.os.*; import android.content.*; import android.webkit.*; import android.security.keystore.*; import android.util.Base64;
+          import java.security.KeyStore; import javax.crypto.*; import javax.crypto.spec.GCMParameterSpec;
+          import java.util.*; import java.util.concurrent.*; import javax.mail.*; import javax.mail.internet.*; import com.sun.mail.imap.IMAPFolder; import org.json.*;
           public class MainActivity extends Activity {
-            private WebView w;
-
-            @Override
-            public void onCreate(Bundle b) {
-              super.onCreate(b);
-              w = new WebView(this);
-              w.getSettings().setJavaScriptEnabled(true);
-              w.getSettings().setDomStorageEnabled(true);
-              w.getSettings().setAllowFileAccess(false);
-              w.getSettings().setAllowContentAccess(false);
-              setContentView(w);
-              w.loadUrl("file:///android_asset/index.html");
-            }
-
-            @Override
-            public void onBackPressed() {
-              w.evaluateJavascript("back()", null);
-            }
+           WebView w; ExecutorService worker=Executors.newSingleThreadExecutor(); JSONArray accounts=new JSONArray();
+           public void onCreate(Bundle b){super.onCreate(b); try{String s=getPreferences(0).getString("accounts","");if(!s.isEmpty())accounts=new JSONArray(decrypt(s));}catch(Exception e){accounts=new JSONArray();}
+           w=new WebView(this);w.getSettings().setJavaScriptEnabled(true);w.getSettings().setAllowFileAccess(false);w.getSettings().setAllowContentAccess(false);w.addJavascriptInterface(new Bridge(),"Mail");w.setWebViewClient(new WebViewClient(){public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}});setContentView(w);w.loadUrl("file:///android_asset/index.html");
+           NotificationChannel c=new NotificationChannel("mail","Messages non lus",NotificationManager.IMPORTANCE_LOW);c.setShowBadge(true);getSystemService(NotificationManager.class).createNotificationChannel(c);if(Build.VERSION.SDK_INT>=33)requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},1); }
+           javax.crypto.SecretKey key() throws Exception {KeyStore k=KeyStore.getInstance("AndroidKeyStore");k.load(null);if(!k.containsAlias("mailkey")){KeyGenerator g=KeyGenerator.getInstance("AES","AndroidKeyStore");g.init(new KeyGenParameterSpec.Builder("mailkey",3).setBlockModes("GCM").setEncryptionPaddings("NoPadding").build());g.generateKey();}return (javax.crypto.SecretKey)k.getKey("mailkey",null);}
+           String encrypt(String s)throws Exception{Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key());return Base64.encodeToString(c.getIV(),2)+":"+Base64.encodeToString(c.doFinal(s.getBytes("UTF-8")),2);}
+           String decrypt(String s)throws Exception{String[] p=s.split(":");Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(p[0],2)));return new String(c.doFinal(Base64.decode(p[1],2)),"UTF-8");}
+           void save()throws Exception{if(!getPreferences(0).edit().putString("accounts",encrypt(accounts.toString())).commit())throw new Exception("Sauvegarde impossible");}
+           JSONObject account(String id)throws Exception{for(int i=0;i<accounts.length();i++){JSONObject a=accounts.getJSONObject(i);if(a.getString("id").equals(id))return a;}throw new Exception("Compte introuvable");}
+           Properties props(JSONObject a)throws Exception{Properties p=new Properties();for(String protocol:new String[]{"imaps","smtp"}){String x="mail."+protocol+".";p.put(x+"connectiontimeout","15000");p.put(x+"timeout","20000");p.put(x+"writetimeout","20000");p.put(x+"ssl.checkserveridentity","true");}p.put("mail.smtp.auth","true");p.put("mail.smtp.ssl.enable",a.getInt("sp")==465?"true":"false");p.put("mail.smtp.starttls.enable",a.getInt("sp")==465?"false":"true");p.put("mail.smtp.starttls.required",a.getInt("sp")==465?"false":"true");return p;}
+           Store connect(JSONObject a)throws Exception{Store s=Session.getInstance(props(a)).getStore("imaps");s.connect(a.getString("imap"),a.getInt("ip"),a.getString("email"),a.getString("password"));return s;}
+           Transport smtp(JSONObject a,Session session)throws Exception{Transport t=session.getTransport("smtp");t.connect(a.getString("smtp"),a.getInt("sp"),a.getString("email"),a.getString("password"));return t;}
+           JSONArray publicAccounts()throws Exception{JSONArray r=new JSONArray();for(int i=0;i<accounts.length();i++){JSONObject a=new JSONObject(accounts.getJSONObject(i).toString());a.remove("password");r.put(a);}return r;}
+           String special(Store s,String attr)throws Exception{for(Folder f:s.getDefaultFolder().list("*")){if(f instanceof IMAPFolder)for(String x:((IMAPFolder)f).getAttributes())if(x.equalsIgnoreCase(attr))return f.getFullName();}return "";}
+           String body(Part p)throws Exception{if(p.isMimeType("text/plain"))return String.valueOf(p.getContent());if(p.isMimeType("text/html"))return android.text.Html.fromHtml(String.valueOf(p.getContent()),0).toString();if(p.isMimeType("multipart/*")){Multipart m=(Multipart)p.getContent();for(int i=0;i<m.getCount();i++){Part q=m.getBodyPart(i);if(q.isMimeType("text/plain")&&!Part.ATTACHMENT.equalsIgnoreCase(q.getDisposition()))return body(q);}for(int i=0;i<m.getCount();i++){Part q=m.getBodyPart(i);if(!Part.ATTACHMENT.equalsIgnoreCase(q.getDisposition())){String v=body(q);if(!v.isEmpty())return v;}}}return "";}
+           Object run(String op,JSONObject q)throws Exception{
+           if(op.equals("accounts"))return publicAccounts();
+           if(op.equals("add")){q.put("id",UUID.randomUUID().toString());try(Store s=connect(q);Transport t=smtp(q,Session.getInstance(props(q)))){}accounts.put(q);save();return publicAccounts();}
+           if(op.equals("remove")){for(int i=0;i<accounts.length();i++)if(accounts.getJSONObject(i).getString("id").equals(q.getString("id"))){accounts.remove(i);break;}save();return publicAccounts();}
+           if(op.equals("badge")){int n=q.getInt("count");NotificationManager nm=getSystemService(NotificationManager.class);if(n==0)nm.cancel(1);else if(Build.VERSION.SDK_INT<33||checkSelfPermission("android.permission.POST_NOTIFICATIONS")==0){PendingIntent pi=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);nm.notify(1,new Notification.Builder(this,"mail").setSmallIcon(android.R.drawable.ic_dialog_email).setContentTitle("Ma Messagerie").setContentText(n+" messages non lus dans les boîtes de réception").setNumber(n).setContentIntent(pi).setOnlyAlertOnce(true).build());}return true;}
+           JSONObject a=account(q.getString("id"));
+           if(op.equals("send")){Session session=Session.getInstance(props(a));MimeMessage m=new MimeMessage(session);m.setFrom(new InternetAddress(a.getString("email")));m.setRecipients(Message.RecipientType.TO,InternetAddress.parse(q.getString("to"),true));m.setSubject(q.getString("subject"),"UTF-8");m.setText(q.getString("body"),"UTF-8");m.setSentDate(new Date());m.saveChanges();try(Transport t=smtp(a,session)){t.sendMessage(m,m.getAllRecipients());}return "Message transmis au serveur SMTP (copie Envoyés selon fournisseur).";}
+           try(Store s=connect(a)){
+           if(op.equals("folders")){JSONArray r=new JSONArray();for(Folder f:s.getDefaultFolder().list("*"))if((f.getType()&Folder.HOLDS_MESSAGES)!=0){JSONObject o=new JSONObject();o.put("name",f.getFullName());o.put("count",f.getUnreadMessageCount());r.put(o);}return r;}
+           IMAPFolder f=(IMAPFolder)s.getFolder(q.getString("folder"));f.open(op.equals("list")?Folder.READ_ONLY:Folder.READ_WRITE);
+           try{if(op.equals("list")){JSONArray r=new JSONArray();int n=f.getMessageCount();if(n>0){Message[] ms=f.getMessages(Math.max(1,n-99),n);FetchProfile fp=new FetchProfile();fp.add(FetchProfile.Item.ENVELOPE);fp.add(FetchProfile.Item.FLAGS);fp.add(UIDFolder.FetchProfileItem.UID);f.fetch(ms,fp);for(int i=ms.length-1;i>=0;i--){Message m=ms[i];JSONObject o=new JSONObject();o.put("uid",String.valueOf(f.getUID(m)));o.put("epoch",String.valueOf(f.getUIDValidity()));o.put("from",m.getFrom()==null?"":Arrays.toString(m.getFrom()));o.put("subject",m.getSubject()==null?"Sans objet":m.getSubject());o.put("date",m.getSentDate()==null?0:m.getSentDate().getTime());o.put("unread",!m.isSet(Flags.Flag.SEEN));r.put(o);}}return r;}
+           if(!String.valueOf(f.getUIDValidity()).equals(q.getString("epoch")))throw new Exception("Dossier modifié, actualisez la liste");Message m=f.getMessageByUID(Long.parseLong(q.getString("uid")));if(m==null)throw new Exception("Message introuvable");
+           if(op.equals("read")){String b=body(m);m.setFlag(Flags.Flag.SEEN,true);return b;}
+           if(op.equals("seen")){m.setFlag(Flags.Flag.SEEN,q.getBoolean("seen"));return true;}
+           if(op.equals("move")){String dest=q.optString("dest");if(dest.isEmpty())dest=special(s,"\\Trash");if(dest.isEmpty())throw new Exception("Corbeille non identifiée : choisissez le dossier manuellement");Folder target=s.getFolder(dest);if(!target.exists()||dest.equals(f.getFullName()))throw new Exception("Destination invalide");if(!((com.sun.mail.imap.IMAPStore)s).hasCapability("MOVE"))throw new Exception("Serveur sans IMAP MOVE : déplacement désactivé pour éviter une suppression risquée");f.moveMessages(new Message[]{m},target);return true;}
+           }finally{f.close(false);}}
+           throw new Exception("Action inconnue");}
+           public class Bridge{@JavascriptInterface public void call(String token,String op,String json){worker.submit(()->{try{Object r=run(op,new JSONObject(json));reply(token,true,r);}catch(Exception e){reply(token,false,e instanceof AuthenticationFailedException?"Authentification refusée : vérifiez le mot de passe d’application et IMAP.":"Opération impossible : "+e.getClass().getSimpleName());}});}}
+           void reply(String token,boolean ok,Object r){String js="result("+JSONObject.quote(token)+","+ok+","+new JSONArray().put(r).toString().substring(1,new JSONArray().put(r).toString().length()-1)+")";runOnUiThread(()->w.evaluateJavascript(js,null));}
+           public void onBackPressed(){w.evaluateJavascript("back()",null);}
           }
           EOF
-
+          mkdir -p app/src/main/assets
           cat > app/src/main/assets/index.html <<'EOF'
-          <!DOCTYPE html>
-          <html lang="fr">
-          <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width,initial-scale=1">
-          <title>Ma Messagerie</title>
-          <style>
-          *{box-sizing:border-box}
-          body{
-            margin:0;
-            font:14px Arial,sans-serif;
-            background:#fff;
-            color:#222;
-          }
-          header{
-            background:#174a7e;
-            color:white;
-            height:58px;
-            padding:10px;
-            display:flex;
-            align-items:center;
-            gap:10px;
-          }
-          header strong{flex:1;font-size:18px}
-          header small{font-size:10px}
-          button{
-            cursor:pointer;
-            border:0;
-            padding:10px;
-            border-radius:6px;
-            font-size:14px;
-          }
-          header button{
-            background:#ffffff22;
-            color:white;
-            font-size:20px;
-          }
-          input,textarea,select{
-            width:100%;
-            padding:10px;
-            border:1px solid #ccc;
-            border-radius:5px;
-            font:inherit;
-          }
-          main{
-            display:flex;
-            height:calc(100dvh - 58px);
-          }
-          nav{
-            width:22%;
-            overflow:auto;
-            background:#f0f3f7;
-            padding:8px;
-          }
-          #messages{
-            width:28%;
-            overflow:auto;
-            border-right:1px solid #ddd;
-          }
-          #preview{
-            width:50%;
-            overflow:auto;
-            padding:16px;
-          }
-          nav button{
-            display:block;
-            width:100%;
-            text-align:left;
-            background:transparent;
-            padding:9px 5px;
-            font-size:12px;
-          }
-          nav h4{
-            margin:16px 5px 5px;
-            color:#174a7e;
-          }
-          .mailwrap{
-            position:relative;
-            overflow:hidden;
-            background:#d32f2f;
-          }
-          .deletebg{
-            position:absolute;
-            right:15px;
-            top:50%;
-            transform:translateY(-50%);
-            color:white;
-            font-weight:bold;
-          }
-          .mail{
-            position:relative;
-            padding:12px;
-            border-bottom:1px solid #ddd;
-            cursor:pointer;
-            background:white;
-            touch-action:pan-y;
-            user-select:none;
-          }
-          .mail p{margin:6px 0}
-          .mail small{color:#777}
-          .active{background:#dceafa!important}
-          .hidden{display:none!important}
-          main.no-nav #messages{width:50%}
-          main.no-nav #preview{width:50%}
-          .blue{background:#174a7e;color:white}
-          .red{background:#d32f2f;color:white}
-          .toolbar{
-            display:flex;
-            gap:6px;
-            flex-wrap:wrap;
-          }
-          .toolbar button{font-size:12px}
-          .empty{padding:20px;color:#777}
-          .mailbody{
-            white-space:pre-wrap;
-            overflow-wrap:anywhere;
-            line-height:1.6;
-          }
-          #toast{
-            position:fixed;
-            bottom:20px;
-            left:50%;
-            transform:translateX(-50%);
-            background:#263238;
-            color:white;
-            padding:12px;
-            border-radius:8px;
-            z-index:100;
-            display:flex;
-            align-items:center;
-            gap:12px;
-            max-width:95%;
-            box-shadow:0 3px 12px #0004;
-          }
-          #toast button{
-            color:#90caf9;
-            background:transparent;
-            font-weight:bold;
-          }
-          main.fullscreen nav,
-          main.fullscreen #messages{
-            display:none!important;
-          }
-          main.fullscreen #preview{
-            display:block!important;
-            width:100%!important;
-          }
-          main.fullscreen #back{
-            display:inline-block!important;
-          }
-          @media(max-width:599px){
-            nav{
-              position:absolute;
-              z-index:5;
-              width:75%;
-              height:calc(100dvh - 58px);
-              box-shadow:2px 2px 10px #aaa;
-            }
-            #messages,main.no-nav #messages{
-              width:100%;
-            }
-            #preview,main.no-nav #preview{
-              display:none;
-              width:100%;
-            }
-            main.reading #messages{display:none}
-            main.reading #preview{display:block}
-          }
-          @media(min-width:600px){
-            #back{display:none}
-          }
-          </style>
-          </head>
-          <body>
-
-          <header>
-            <button onclick="toggleNav()">☰</button>
-            <strong>Ma Messagerie</strong>
-            <small>V0.3</small>
-            <button onclick="compose()">＋</button>
-          </header>
-
-          <main id="layout">
-            <nav id="nav"></nav>
-            <section id="messages">
-              <div style="padding:8px">
-                <input id="searchbox"
-                  placeholder="Rechercher..."
-                  oninput="search=this.value;render()">
-                <h4 id="title"></h4>
-              </div>
-              <div id="list"></div>
-            </section>
-            <article id="preview"></article>
-          </main>
-
-          <div id="toast" class="hidden">
-            <span id="toasttext"></span>
-            <button onclick="undoDelete()">ANNULER</button>
-          </div>
-
-          <script>
-          let account='Tous';
-          let folder='Réception';
-          let search='';
-          let selected=null;
-          let lastTap=0;
-          let lastMail=null;
-          let deleted=null;
-          let toastTimer=null;
-          let composing=false;
-
-          const accounts=['Orange','Gmail','iCloud'];
-
-          const folders=[
-            'Réception',
-            'Envoyés',
-            'Boîte d’envoi',
-            'Brouillons',
-            'Archives',
-            'Favoris',
-            'Spam',
-            'Corbeille',
-            'Tous les messages'
-          ];
-
-          const icons=[
-            '📥','📤','⏳','📝','📦',
-            '⭐','⚠️','🗑️','✉️'
-          ];
-
-          const personal={
-            Orange:['Famille','Factures'],
-            Gmail:['Personnel','Travail'],
-            iCloud:['Voyages','Documents']
-          };
-
-          const initialMails=[
-            {
-              id:1,a:'Orange',f:'Réception',
-              from:'EDF',
-              s:'Votre facture d’électricité',
-              b:'Bonjour,\n\nVotre nouvelle facture est disponible.\n\nCordialement,\nEDF.',
-              star:true,date:'09:12'
-            },
-            {
-              id:2,a:'Gmail',f:'Réception',
-              from:'Jean Martin',
-              s:'Documents du rendez-vous',
-              b:'Bonjour,\n\nVoici les documents demandés.\n\nÀ bientôt.',
-              date:'08:45'
-            },
-            {
-              id:3,a:'iCloud',f:'Réception',
-              from:'Apple',
-              s:'Informations de votre compte',
-              b:'Bonjour,\n\nVoici les informations de votre compte.',
-              date:'Hier'
-            },
-            {
-              id:4,a:'Orange',f:'Réception',
-              from:'Orange',
-              s:'Votre facture mobile',
-              b:'Votre facture est disponible.',
-              date:'Hier'
-            },
-            {
-              id:5,a:'Gmail',f:'Réception',
-              from:'Michel',
-              s:'Photos du week-end',
-              b:'Salut !\n\nVoici les photos du week-end.',
-              date:'Lundi'
-            },
-            {
-              id:6,a:'Orange',f:'Factures',
-              from:'EDF',
-              s:'Ancienne facture',
-              b:'Facture du mois précédent.',
-              date:'Lundi'
-            },
-            {
-              id:7,a:'iCloud',f:'Réception',
-              from:'Sophie',
-              s:'Organisation des vacances',
-              b:'Bonjour,\n\nAs-tu réservé les vacances ?',
-              date:'Lundi'
-            },
-            {
-              id:8,a:'Gmail',f:'Réception',
-              from:'Amazon',
-              s:'Confirmation de commande',
-              b:'Votre commande est confirmée.',
-              date:'Dimanche'
-            }
-          ];
-
-          let mails=initialMails;
-          try{
-            let saved=localStorage.getItem('mamessagerie');
-            if(saved){
-              let parsed=JSON.parse(saved);
-              if(Array.isArray(parsed))mails=parsed;
-            }
-          }catch(e){}
-
-          function persist(){
-            try{
-              localStorage.setItem(
-                'mamessagerie',
-                JSON.stringify(mails)
-              );
-            }catch(e){}
-          }
-
-          function esc(s){
-            return String(s??'').replace(
-              /[&<>"']/g,
-              c=>({
-                '&':'&amp;',
-                '<':'&lt;',
-                '>':'&gt;',
-                '"':'&quot;',
-                "'":'&#39;'
-              }[c])
-            );
-          }
-
-          function toggleNav(){
-            let n=document.getElementById('nav');
-            let l=document.getElementById('layout');
-            if(l.classList.contains('fullscreen')){
-              back();
-            }
-            n.classList.toggle('hidden');
-            l.classList.toggle(
-              'no-nav',
-              n.classList.contains('hidden')
-            );
-          }
-
-          function choose(a,f){
-            account=a;
-            folder=f;
-            selected=null;
-            lastTap=0;
-            composing=false;
-            document.getElementById('layout')
-              .classList.remove('reading','fullscreen');
-            if(innerWidth<600){
-              document.getElementById('nav')
-                .classList.add('hidden');
-            }
-            render();
-          }
-
-          function navigation(){
-            let n=document.getElementById('nav');
-            n.innerHTML='';
-
-            function add(label,a,f){
-              let b=document.createElement('button');
-              b.textContent=label;
-              if(account===a&&folder===f){
-                b.className='active';
-              }
-              b.onclick=()=>choose(a,f);
-              n.appendChild(b);
-            }
-
-            add('Tous les comptes','Tous','Réception');
-
-            folders.forEach((f,i)=>{
-              add(icons[i]+' '+f,'Tous',f);
-            });
-
-            accounts.forEach(a=>{
-              let h=document.createElement('h4');
-              h.textContent=a;
-              n.appendChild(h);
-
-              folders.forEach((f,i)=>{
-                add(icons[i]+' '+f,a,f);
-              });
-
-              personal[a].forEach(f=>{
-                add('📁 '+f,a,f);
-              });
-            });
-          }
-
-          function visible(){
-            return mails.filter(m=>
-              (account==='Tous'||m.a===account)&&
-              (
-                folder==='Tous les messages'
-                ? !['Corbeille','Spam'].includes(m.f)
-                : folder==='Favoris'
-                ? m.star&&m.f!=='Corbeille'
-                : m.f===folder
-              )&&
-              (m.from+' '+m.s)
-                .toLowerCase()
-                .includes(search.toLowerCase())
-            );
-          }
-
-          function openMail(m){
-            let now=Date.now();
-            let doubleTap=
-              lastMail===m.id&&now-lastTap<450;
-
-            lastMail=m.id;
-            lastTap=now;
-            selected=m.id;
-            composing=false;
-
-            let l=document.getElementById('layout');
-
-            l.classList.add('reading');
-
-            if(doubleTap||innerWidth<600){
-              l.classList.add('fullscreen');
-              lastTap=0;
-            }
-
-            document.querySelectorAll('.mail')
-              .forEach(el=>{
-                el.classList.toggle(
-                  'active',
-                  el.dataset.id===String(selected)
-                );
-              });
-
-            show();
-          }
-
-          function render(){
-            navigation();
-
-            document.getElementById('title')
-              .textContent=account+' · '+folder;
-
-            let list=document.getElementById('list');
-            list.innerHTML='';
-
-            let v=visible();
-
-            if(!v.some(m=>m.id===selected)){
-              selected=v[0]?.id||null;
-            }
-
-            v.forEach(m=>{
-              let wrap=document.createElement('div');
-              wrap.className='mailwrap';
-
-              let bg=document.createElement('div');
-              bg.className='deletebg';
-              bg.textContent='🗑 Supprimer';
-              wrap.appendChild(bg);
-
-              let d=document.createElement('div');
-              d.className='mail '+
-                (selected===m.id?'active':'');
-
-              d.dataset.id=m.id;
-
-              d.innerHTML=
-                '<div style="display:flex;justify-content:space-between;gap:4px">'+
-                '<b>'+esc(m.from)+'</b>'+
-                '<small>'+esc(m.date)+'</small></div>'+
-                '<p>'+esc(m.s)+'</p>'+
-                '<small>'+esc(m.a)+
-                (m.star?' · ⭐':'')+'</small>';
-
-              let sx=0;
-              let sy=0;
-              let dx=0;
-              let swiping=false;
-              let ignoreClick=false;
-
-              d.onclick=()=>{
-                if(!ignoreClick)openMail(m);
-              };
-
-              d.addEventListener('touchstart',e=>{
-                sx=e.touches[0].clientX;
-                sy=e.touches[0].clientY;
-                dx=0;
-                swiping=false;
-                ignoreClick=false;
-                d.style.transition='none';
-              },{passive:true});
-
-              d.addEventListener('touchmove',e=>{
-                dx=e.touches[0].clientX-sx;
-                let dy=e.touches[0].clientY-sy;
-
-                if(
-                  dx < -12 &&
-                  Math.abs(dx)>Math.abs(dy)*1.5 &&
-                  m.f!=='Corbeille'
-                ){
-                  swiping=true;
-                }
-
-                if(swiping){
-                  if(e.cancelable)e.preventDefault();
-                  d.style.transform=
-                    'translateX('+Math.min(0,dx)+'px)';
-                }
-              },{passive:false});
-
-              d.addEventListener('touchend',e=>{
-                let endX=e.changedTouches[0].clientX-sx;
-                let endY=e.changedTouches[0].clientY-sy;
-
-                d.style.transition='transform .18s ease';
-
-                if(
-                  swiping &&
-                  endX < -80 &&
-                  Math.abs(endX)>Math.abs(endY)*1.5
-                ){
-                  ignoreClick=true;
-                  if(e.cancelable)e.preventDefault();
-
-                  d.style.transform='translateX(-110%)';
-
-                  setTimeout(()=>{
-                    deleteMail(m.id);
-                  },180);
-                }else{
-                  d.style.transform='translateX(0)';
-                  if(swiping){
-                    ignoreClick=true;
-                    if(e.cancelable)e.preventDefault();
-                  }
-                }
-
-                swiping=false;
-              },{passive:false});
-
-              d.addEventListener('touchcancel',()=>{
-                d.style.transform='translateX(0)';
-                swiping=false;
-                ignoreClick=true;
-              });
-
-              wrap.appendChild(d);
-              list.appendChild(wrap);
-            });
-
-            if(!v.length){
-              list.innerHTML=
-                '<div class="empty">Aucun message</div>';
-            }
-
-            if(!composing)show();
-          }
-
-          function show(){
-            let p=document.getElementById('preview');
-            let m=mails.find(x=>x.id===selected);
-
-            if(!m){
-              p.innerHTML=
-                '<button onclick="back()">← Retour</button>'+
-                '<p>Aucun message sélectionné</p>';
-              return;
-            }
-
-            p.innerHTML=
-              '<button id="back" onclick="back()">← Retour</button>'+
-              '<h2>'+esc(m.s)+'</h2>'+
-              '<p>De : '+esc(m.from)+'</p>'+
-              '<small>'+esc(m.a)+' · '+esc(m.date)+'</small>'+
-              '<hr>'+
-              '<div class="mailbody">'+esc(m.b)+'</div>'+
-              '<hr>'+
-              '<div class="toolbar">'+
-              '<button onclick="compose(true)">↩ Répondre</button>'+
-              '<button onclick="full()">⛶ Plein écran</button>'+
-              '<button onclick="move(1)">Archiver</button>'+
-              '<button class="red" onclick="move(2)">Supprimer</button>'+
-              '<button onclick="star()">'+
-              (m.star?'★':'☆')+'</button>'+
-              '</div>'+
-              '<p>Déplacer vers :</p>'+
-              '<select id="destination"></select>'+
-              '<p><button onclick="move(3)">Déplacer</button></p>'+
-              '<small>Message fictif</small>';
-
-            let s=document.getElementById('destination');
-
-            [...folders,...personal[m.a]]
-              .filter(f=>![
-                'Favoris','Tous les messages'
-              ].includes(f))
-              .forEach(f=>s.add(new Option(f,f)));
-          }
-
-          function full(){
-            let l=document.getElementById('layout');
-            l.classList.add('reading','fullscreen');
-          }
-
-          function back(){
-            composing=false;
-            document.getElementById('layout')
-              .classList.remove('reading','fullscreen');
-            lastTap=0;
-            show();
-          }
-
-          function deleteMail(id){
-            let m=mails.find(x=>x.id===id);
-            if(!m||m.f==='Corbeille')return;
-
-            deleted={id:m.id,folder:m.f};
-
-            m.f='Corbeille';
-            persist();
-
-            if(selected===id){
-              selected=null;
-              back();
-            }
-
-            lastTap=0;
-            render();
-
-            document.getElementById('toasttext')
-              .textContent='Message mis à la corbeille';
-
-            document.getElementById('toast')
-              .classList.remove('hidden');
-
-            clearTimeout(toastTimer);
-
-            toastTimer=setTimeout(()=>{
-              document.getElementById('toast')
-                .classList.add('hidden');
-              deleted=null;
-            },6000);
-          }
-
-          function undoDelete(){
-            if(!deleted)return;
-
-            let m=mails.find(x=>x.id===deleted.id);
-
-            if(m)m.f=deleted.folder;
-
-            deleted=null;
-            persist();
-
-            document.getElementById('toast')
-              .classList.add('hidden');
-
-            clearTimeout(toastTimer);
-            render();
-          }
-
-          function move(n){
-            let m=mails.find(x=>x.id===selected);
-            if(!m)return;
-
-            if(n===2){
-              deleteMail(m.id);
-              return;
-            }
-
-            m.f=n===1
-              ?'Archives'
-              :document.getElementById('destination').value;
-
-            persist();
-            selected=null;
-            back();
-            render();
-          }
-
-          function star(){
-            let m=mails.find(x=>x.id===selected);
-            if(m)m.star=!m.star;
-            persist();
-            render();
-          }
-
-          function compose(reply=false){
-            let m=mails.find(x=>x.id===selected);
-            composing=true;
-
-            document.getElementById('layout')
-              .classList.add('reading','fullscreen');
-
-            document.getElementById('preview').innerHTML=
-              '<button onclick="back()">← Retour</button>'+
-              '<h2>Nouveau message</h2>'+
-              '<p>Compte</p>'+
-              '<select id="sender">'+
-              '<option>Orange</option>'+
-              '<option>Gmail</option>'+
-              '<option>iCloud</option></select>'+
-              '<p>Destinataire</p>'+
-              '<input id="to" type="email">'+
-              '<p>Objet</p>'+
-              '<input id="subject">'+
-              '<p>Message</p>'+
-              '<textarea id="body" rows="10"></textarea>'+
-              '<p class="toolbar">'+
-              '<button class="blue" onclick="save(true)">Envoyer (simulation)</button>'+
-              '<button onclick="save(false)">Brouillon</button>'+
-              '<button onclick="back()">Annuler</button>'+
-              '</p>';
-
-            if(accounts.includes(account)){
-              document.getElementById('sender')
-                .value=account;
-            }
-
-            if(reply&&m){
-              document.getElementById('to').value=m.from;
-              document.getElementById('subject')
-                .value='Re: '+m.s;
-              document.getElementById('sender').value=m.a;
-            }
-          }
-
-          function save(send){
-            let a=document.getElementById('sender').value;
-            let f=send?'Envoyés':'Brouillons';
-
-            mails.unshift({
-              id:Date.now(),
-              a:a,
-              f:f,
-              from:'Moi',
-              to:document.getElementById('to').value,
-              s:document.getElementById('subject').value,
-              b:document.getElementById('body').value,
-              date:'Aujourd’hui'
-            });
-
-            persist();
-            composing=false;
-            choose(a,f);
-          }
-
-          if(innerWidth<600){
-            document.getElementById('nav')
-              .classList.add('hidden');
-          }
-
-          window.addEventListener('resize',()=>{
-            if(innerWidth>=600){
-              document.getElementById('nav')
-                .classList.remove('hidden');
-              document.getElementById('layout')
-                .classList.remove('no-nav');
-            }else{
-              document.getElementById('nav')
-                .classList.add('hidden');
-            }
-          });
-
-          render();
-          </script>
-          </body>
-          </html>
+          <!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;font:14px Arial;color:#24374a}header{background:#174a7e;color:white;padding:10px;display:flex;align-items:center;gap:8px}header b{flex:1}button,input,select,textarea{font:inherit;padding:9px;border:1px solid #ccd5df;border-radius:6px}button{background:#edf3fa;color:#174a7e}main{display:flex;height:calc(100dvh - 60px)}nav{width:22%;background:#eef3f8;overflow:auto;padding:6px}section{width:28%;overflow:auto;border-right:1px solid #ddd}article{width:50%;overflow:auto;padding:12px}nav button{display:block;width:100%;text-align:left;margin:3px 0;overflow-wrap:anywhere}.row{padding:12px;border-bottom:1px solid #ddd;background:white;touch-action:pan-y}.unread{font-weight:bold;border-left:4px solid #168af1}.wrap{background:#c62828;overflow:hidden}.full nav,.full section{display:none}.full article{width:100%;display:block}input,select,textarea{width:100%;margin:5px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}small{color:#607080}#status{padding:5px;overflow-wrap:anywhere}@media(max-width:599px){nav{position:absolute;width:75%;height:85vh;z-index:5;display:none}nav.open{display:block}section{width:100%}article{display:none}} </style><header><button onclick="document.querySelector('nav').classList.toggle('open')">☰</button><b>Ma Messagerie V0.5 <span id="badge"></span></b><button onclick="refresh()">↻</button><button onclick="compose()">＋</button><button onclick="settings()">⚙</button></header><main id="layout"><nav id="nav"></nav><section><div id="status"></div><input id="search" placeholder="Rechercher dans la liste" oninput="rows()"><div id="list"></div></section><article id="preview"></article></main><script>
+          const $=id=>document.getElementById(id);let pending={},seq=0,A=[],F={},M=[],selected=null,scope=null,folder='INBOX',last=0,lastKey='',generation=0,busy=false;
+          function call(op,q={}){return new Promise((resolve,reject)=>{let t=String(++seq);pending[t]=[resolve,reject];Mail.call(t,op,JSON.stringify(q))})}function result(t,ok,v){let p=pending[t];if(p){delete pending[t];p[ok?0:1](v)}}function el(tag,text,parent){let e=document.createElement(tag);e.textContent=text;if(parent)parent.append(e);return e}function btn(text,fn,parent){let e=el('button',text,parent);e.onclick=fn;return e}function status(s){$('status').textContent=s}function back(){$('layout').classList.remove('full');$('nav').classList.remove('open')}function full(){$('layout').classList.add('full')}function clear(){let p=$('preview');p.replaceChildren();btn('← Retour',back,p);return p}function fail(e){alert(String(e))}function key(m){return m.id+'/'+m.folder+'/'+m.uid}function nav(){let n=$('nav');n.replaceChildren();btn('Tous les comptes · Réception',()=>choose(null,'INBOX'),n);A.forEach(a=>{el('h4',a.email,n);(F[a.id]||[]).forEach(f=>btn(f.name+(f.count>0?' ('+f.count+')':''),()=>choose(a.id,f.name),n))});btn('Ajouter / gérer les comptes',settings,n)}
+          async function refresh(){if(busy)return;busy=true;try{A=await call('accounts');let total=0,errors=[];for(let a of A){try{F[a.id]=await call('folders',{id:a.id});total+=Math.max(0,F[a.id].find(f=>f.name.toUpperCase()==='INBOX')?.count||0)}catch(e){errors.push(a.email+': '+e)}}$('badge').textContent=total?'('+total+')':'';if(!errors.length)await call('badge',{count:total});nav();await load();if(errors.length)status(errors.join(' ; '));}catch(e){status(e)}finally{busy=false}}
+          function choose(id,f){scope=id;folder=f;selected=null;back();load()}
+          async function load(){let g=++generation;status('Chargement…');let r=[],errors=[];for(let a of A.filter(a=>!scope||a.id===scope)){try{let ms=await call('list',{id:a.id,folder});r.push(...ms.map(m=>({...m,id:a.id,folder,email:a.email})))}catch(e){errors.push(a.email+': '+e)}}if(g!==generation)return;M=r.sort((a,b)=>b.date-a.date);rows();status(errors.length?errors.join(' ; '):M.length+' messages affichés (100 maximum par compte et dossier)');if(!A.length)settings()}
+          function rows(){let l=$('list');l.replaceChildren();M.filter(m=>(m.subject+' '+m.from).toLowerCase().includes($('search').value.toLowerCase())).forEach(m=>{let w=el('div','',l);w.className='wrap';let d=el('div','',w);d.className='row'+(m.unread?' unread':'');el('div',m.from,d);el('p',m.subject,d);el('small',m.email+' · '+new Date(m.date).toLocaleDateString(),d);let x,y,sw=false;d.ontouchstart=e=>{x=e.touches[0].clientX;y=e.touches[0].clientY;sw=false};d.ontouchmove=e=>{let dx=e.touches[0].clientX-x,dy=e.touches[0].clientY-y;if(dx< -12&&Math.abs(dx)>Math.abs(dy)*1.5){sw=true;d.style.transform='translateX('+dx+'px)'}};d.ontouchcancel=()=>{d.style.transform='';sw=false};d.ontouchend=e=>{d.style.transform='';if(sw&&e.changedTouches[0].clientX-x< -80){e.preventDefault();move(m,'')} };d.onclick=()=>open(m)})}
+          async function open(m){let k=key(m),now=Date.now();if(k===lastKey&&now-last<450||innerWidth<600)full();last=now;lastKey=k;if(selected===m&&m.body!==undefined)return;selected=m;let p=clear();el('h2',m.subject,p);el('p',m.from,p);btn('Plein écran',full,p);btn('Supprimer',()=>move(m,''),p);btn('Non lu',async()=>{try{await call('seen',{...m,seen:false});m.unread=true;rows();refresh()}catch(e){fail(e)}},p);let s=el('select','',p);(F[m.id]||[]).filter(f=>f.name!==m.folder).forEach(f=>s.add(new Option(f.name,f.name)));btn('Déplacer',()=>move(m,s.value),p);let b=el('pre','Chargement…',p);try{m.body=await call('read',m);b.textContent=m.body;m.unread=false;deselectStyle();refresh()}catch(e){b.textContent=e}}
+          function deselectStyle(){document.querySelectorAll('.row').forEach(d=>{if(d.textContent.includes(selected?.subject||'\0'))d.classList.remove('unread')})}
+          async function move(m,dest){if(!confirm(dest?'Déplacer ce message ?':'Mettre ce message à la corbeille du serveur ?'))return;try{await call('move',{...m,dest});selected=null;clear();back();refresh()}catch(e){fail(e)}}
+          function field(p,label,value='',type='text'){el('label',label,p);let i=el('input','',p);i.type=type;i.value=value;return i}
+          function settings(){selected=null;full();let p=clear();el('h2','Comptes de messagerie',p);A.forEach(a=>{el('p',a.email,p);btn('Retirer du téléphone',async()=>{if(confirm('Retirer ce compte sans supprimer ses mails ?')){try{await call('remove',{id:a.id});refresh();back()}catch(e){fail(e)}}},p)});let email=field(p,'Adresse mail','','email'),password=field(p,'Mot de passe dédié / application','','password'),imap=field(p,'Serveur IMAP'),ip=field(p,'Port IMAP','993','number'),smtp=field(p,'Serveur SMTP'),sp=field(p,'Port SMTP','465','number');email.onchange=()=>{let d=email.value.split('@').pop().toLowerCase(),v=({'wanadoo.fr':['imap.orange.fr','smtp.orange.fr',465],'orange.fr':['imap.orange.fr','smtp.orange.fr',465],'gmail.com':['imap.gmail.com','smtp.gmail.com',465],'icloud.com':['imap.mail.me.com','smtp.mail.me.com',587],'me.com':['imap.mail.me.com','smtp.mail.me.com',587],'yahoo.fr':['imap.mail.yahoo.com','smtp.mail.yahoo.com',465],'yahoo.com':['imap.mail.yahoo.com','smtp.mail.yahoo.com',465]})[d];if(v){imap.value=v[0];smtp.value=v[1];sp.value=v[2]}};let b=btn('Tester et ajouter',async()=>{b.disabled=true;try{if(!email.value.includes('@')||!password.value||!imap.value||!smtp.value)throw 'Champs incomplets';await call('add',{email:email.value.trim(),password:password.value,imap:imap.value.trim(),ip:+ip.value,smtp:smtp.value.trim(),sp:+sp.value});password.value='';back();refresh()}catch(e){fail(e)}finally{b.disabled=false}},p);el('p','IMAP TLS obligatoire ; SMTP TLS sur 465 ou STARTTLS obligatoire sur les autres ports. Aucun mot de passe dans GitHub.',p)}
+          function compose(){full();let p=clear();el('h2','Nouveau message',p);let s=el('select','',p);A.forEach(a=>s.add(new Option(a.email,a.id)));let to=field(p,'Destinataire'),subject=field(p,'Objet'),b=el('textarea','',p);b.rows=12;let send=btn('Envoyer',async()=>{if(!confirm('Envoyer réellement ce message ?'))return;send.disabled=true;try{alert(await call('send',{id:s.value,to:to.value,subject:subject.value,body:b.value}));back();clear()}catch(e){fail(e)}finally{send.disabled=false}},p)}refresh();setInterval(()=>{if(!$('layout').classList.contains('full'))refresh()},120000);
+          </script></html>
           EOF
-
       - name: Installer SDK
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
-
       - name: Compiler APK
         run: gradle :app:assembleDebug --no-daemon
-
-      - name: Publier APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: MaMessagerie-V03
+          name: MaMessagerie-V05
           path: app/build/outputs/apk/debug/app-debug.apk
