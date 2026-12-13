@@ -1,4 +1,3 @@
-
 name: Ma Messagerie APK
 
 on:
@@ -56,19 +55,22 @@ jobs:
               applicationId 'fr.mamessagerie'
               minSdk 26
               targetSdk 34
-              versionCode 1
-              versionName '0.2'
+              versionCode 2
+              versionName '0.3'
             }
           }
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application android:label="Ma Messagerie"
+            <application
+              android:label="Ma Messagerie"
               android:allowBackup="false"
               android:theme="@android:style/Theme.Material.Light.NoActionBar">
-              <activity android:name=".MainActivity"
-                android:exported="true">
+              <activity
+                android:name=".MainActivity"
+                android:exported="true"
+                android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
                   <category android:name="android.intent.category.LAUNCHER"/>
@@ -80,20 +82,29 @@ jobs:
 
           cat > app/src/main/java/fr/mamessagerie/MainActivity.java <<'EOF'
           package fr.mamessagerie;
+
           import android.app.Activity;
           import android.os.Bundle;
           import android.webkit.WebView;
 
           public class MainActivity extends Activity {
+            private WebView w;
+
             @Override
             public void onCreate(Bundle b) {
               super.onCreate(b);
-              WebView w = new WebView(this);
+              w = new WebView(this);
               w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);
               w.getSettings().setAllowFileAccess(false);
               w.getSettings().setAllowContentAccess(false);
               setContentView(w);
               w.loadUrl("file:///android_asset/index.html");
+            }
+
+            @Override
+            public void onBackPressed() {
+              w.evaluateJavascript("back()", null);
             }
           }
           EOF
@@ -104,139 +115,767 @@ jobs:
           <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>Ma Messagerie</title>
           <style>
           *{box-sizing:border-box}
-          body{margin:0;font:14px Arial;background:#fff;color:#222}
-          header{background:#174a7e;color:white;padding:14px;display:flex;align-items:center;gap:12px}
-          header strong{flex:1}
-          button{cursor:pointer;border:0;padding:10px;border-radius:6px}
-          header button{background:#ffffff22;color:white}
-          input,textarea,select{width:100%;padding:10px;border:1px solid #ccc;border-radius:5px}
-          main{display:flex;height:calc(100dvh - 65px)}
-          nav{width:22%;overflow:auto;background:#f0f3f7;padding:8px}
-          #messages{width:28%;overflow:auto;border-right:1px solid #ddd}
-          #preview{width:50%;overflow:auto;padding:16px}
-          nav button{display:block;width:100%;text-align:left;background:transparent}
-          nav h4{margin:16px 5px 5px;color:#174a7e}
-          .mail{padding:12px;border-bottom:1px solid #ddd;cursor:pointer}
+          body{
+            margin:0;
+            font:14px Arial,sans-serif;
+            background:#fff;
+            color:#222;
+          }
+          header{
+            background:#174a7e;
+            color:white;
+            height:58px;
+            padding:10px;
+            display:flex;
+            align-items:center;
+            gap:10px;
+          }
+          header strong{flex:1;font-size:18px}
+          header small{font-size:10px}
+          button{
+            cursor:pointer;
+            border:0;
+            padding:10px;
+            border-radius:6px;
+            font-size:14px;
+          }
+          header button{
+            background:#ffffff22;
+            color:white;
+            font-size:20px;
+          }
+          input,textarea,select{
+            width:100%;
+            padding:10px;
+            border:1px solid #ccc;
+            border-radius:5px;
+            font:inherit;
+          }
+          main{
+            display:flex;
+            height:calc(100dvh - 58px);
+          }
+          nav{
+            width:22%;
+            overflow:auto;
+            background:#f0f3f7;
+            padding:8px;
+          }
+          #messages{
+            width:28%;
+            overflow:auto;
+            border-right:1px solid #ddd;
+          }
+          #preview{
+            width:50%;
+            overflow:auto;
+            padding:16px;
+          }
+          nav button{
+            display:block;
+            width:100%;
+            text-align:left;
+            background:transparent;
+            padding:9px 5px;
+            font-size:12px;
+          }
+          nav h4{
+            margin:16px 5px 5px;
+            color:#174a7e;
+          }
+          .mailwrap{
+            position:relative;
+            overflow:hidden;
+            background:#d32f2f;
+          }
+          .deletebg{
+            position:absolute;
+            right:15px;
+            top:50%;
+            transform:translateY(-50%);
+            color:white;
+            font-weight:bold;
+          }
+          .mail{
+            position:relative;
+            padding:12px;
+            border-bottom:1px solid #ddd;
+            cursor:pointer;
+            background:white;
+            touch-action:pan-y;
+            user-select:none;
+          }
+          .mail p{margin:6px 0}
           .mail small{color:#777}
           .active{background:#dceafa!important}
           .hidden{display:none!important}
           main.no-nav #messages{width:50%}
           main.no-nav #preview{width:50%}
           .blue{background:#174a7e;color:white}
-          .toolbar{display:flex;gap:6px;flex-wrap:wrap}
-          @media(max-width:599px){
-          nav{position:absolute;z-index:5;width:75%;height:85vh;box-shadow:2px 2px 10px #aaa}
-          #messages,main.no-nav #messages{width:100%}
-          #preview,main.no-nav #preview{display:none;width:100%}
-          main.reading #messages{display:none}
-          main.reading #preview{display:block}
+          .red{background:#d32f2f;color:white}
+          .toolbar{
+            display:flex;
+            gap:6px;
+            flex-wrap:wrap;
           }
-          @media(min-width:600px){#back{display:none}}
+          .toolbar button{font-size:12px}
+          .empty{padding:20px;color:#777}
+          .mailbody{
+            white-space:pre-wrap;
+            overflow-wrap:anywhere;
+            line-height:1.6;
+          }
+          #toast{
+            position:fixed;
+            bottom:20px;
+            left:50%;
+            transform:translateX(-50%);
+            background:#263238;
+            color:white;
+            padding:12px;
+            border-radius:8px;
+            z-index:100;
+            display:flex;
+            align-items:center;
+            gap:12px;
+            max-width:95%;
+            box-shadow:0 3px 12px #0004;
+          }
+          #toast button{
+            color:#90caf9;
+            background:transparent;
+            font-weight:bold;
+          }
+          main.fullscreen nav,
+          main.fullscreen #messages{
+            display:none!important;
+          }
+          main.fullscreen #preview{
+            display:block!important;
+            width:100%!important;
+          }
+          main.fullscreen #back{
+            display:inline-block!important;
+          }
+          @media(max-width:599px){
+            nav{
+              position:absolute;
+              z-index:5;
+              width:75%;
+              height:calc(100dvh - 58px);
+              box-shadow:2px 2px 10px #aaa;
+            }
+            #messages,main.no-nav #messages{
+              width:100%;
+            }
+            #preview,main.no-nav #preview{
+              display:none;
+              width:100%;
+            }
+            main.reading #messages{display:none}
+            main.reading #preview{display:block}
+          }
+          @media(min-width:600px){
+            #back{display:none}
+          }
           </style>
           </head>
           <body>
+
           <header>
-          <button onclick="toggleNav()">☰</button>
-          <strong>Ma Messagerie</strong>
-          <button onclick="compose()">＋</button>
+            <button onclick="toggleNav()">☰</button>
+            <strong>Ma Messagerie</strong>
+            <small>V0.3</small>
+            <button onclick="compose()">＋</button>
           </header>
+
           <main id="layout">
-          <nav id="nav"></nav>
-          <section id="messages">
-          <div style="padding:8px">
-          <input placeholder="Rechercher..." oninput="search=this.value;render()">
-          <h4 id="title"></h4>
-          </div>
-          <div id="list"></div>
-          </section>
-          <article id="preview"></article>
+            <nav id="nav"></nav>
+            <section id="messages">
+              <div style="padding:8px">
+                <input id="searchbox"
+                  placeholder="Rechercher..."
+                  oninput="search=this.value;render()">
+                <h4 id="title"></h4>
+              </div>
+              <div id="list"></div>
+            </section>
+            <article id="preview"></article>
           </main>
+
+          <div id="toast" class="hidden">
+            <span id="toasttext"></span>
+            <button onclick="undoDelete()">ANNULER</button>
+          </div>
+
           <script>
-          let account='Tous',folder='Réception',search='',selected=null;
+          let account='Tous';
+          let folder='Réception';
+          let search='';
+          let selected=null;
+          let lastTap=0;
+          let lastMail=null;
+          let deleted=null;
+          let toastTimer=null;
+          let composing=false;
+
           const accounts=['Orange','Gmail','iCloud'];
-          const folders=['Réception','Envoyés','Boîte d’envoi','Brouillons','Archives','Favoris','Spam','Corbeille','Tous les messages'];
-          const personal={Orange:['Famille','Factures'],Gmail:['Personnel','Travail'],iCloud:['Voyages','Documents']};
-          let mails=[
-          {id:1,a:'Orange',f:'Réception',from:'EDF',s:'Votre facture d’électricité',b:'Bonjour,\nVotre nouvelle facture est disponible.\nCordialement, EDF.',star:true},
-          {id:2,a:'Gmail',f:'Réception',from:'Jean Martin',s:'Documents du rendez-vous',b:'Bonjour,\nVoici les documents demandés.'},
-          {id:3,a:'iCloud',f:'Réception',from:'Apple',s:'Informations de votre compte',b:'Bonjour,\nVoici les informations de votre compte.'},
-          {id:4,a:'Orange',f:'Réception',from:'Orange',s:'Votre facture mobile',b:'Votre facture est disponible.'},
-          {id:5,a:'Gmail',f:'Réception',from:'Michel',s:'Photos du week-end',b:'Salut ! Voici les photos du week-end.'},
-          {id:6,a:'Orange',f:'Factures',from:'EDF',s:'Ancienne facture',b:'Facture du mois précédent.'}
+
+          const folders=[
+            'Réception',
+            'Envoyés',
+            'Boîte d’envoi',
+            'Brouillons',
+            'Archives',
+            'Favoris',
+            'Spam',
+            'Corbeille',
+            'Tous les messages'
           ];
-          function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+
+          const icons=[
+            '📥','📤','⏳','📝','📦',
+            '⭐','⚠️','🗑️','✉️'
+          ];
+
+          const personal={
+            Orange:['Famille','Factures'],
+            Gmail:['Personnel','Travail'],
+            iCloud:['Voyages','Documents']
+          };
+
+          const initialMails=[
+            {
+              id:1,a:'Orange',f:'Réception',
+              from:'EDF',
+              s:'Votre facture d’électricité',
+              b:'Bonjour,\n\nVotre nouvelle facture est disponible.\n\nCordialement,\nEDF.',
+              star:true,date:'09:12'
+            },
+            {
+              id:2,a:'Gmail',f:'Réception',
+              from:'Jean Martin',
+              s:'Documents du rendez-vous',
+              b:'Bonjour,\n\nVoici les documents demandés.\n\nÀ bientôt.',
+              date:'08:45'
+            },
+            {
+              id:3,a:'iCloud',f:'Réception',
+              from:'Apple',
+              s:'Informations de votre compte',
+              b:'Bonjour,\n\nVoici les informations de votre compte.',
+              date:'Hier'
+            },
+            {
+              id:4,a:'Orange',f:'Réception',
+              from:'Orange',
+              s:'Votre facture mobile',
+              b:'Votre facture est disponible.',
+              date:'Hier'
+            },
+            {
+              id:5,a:'Gmail',f:'Réception',
+              from:'Michel',
+              s:'Photos du week-end',
+              b:'Salut !\n\nVoici les photos du week-end.',
+              date:'Lundi'
+            },
+            {
+              id:6,a:'Orange',f:'Factures',
+              from:'EDF',
+              s:'Ancienne facture',
+              b:'Facture du mois précédent.',
+              date:'Lundi'
+            },
+            {
+              id:7,a:'iCloud',f:'Réception',
+              from:'Sophie',
+              s:'Organisation des vacances',
+              b:'Bonjour,\n\nAs-tu réservé les vacances ?',
+              date:'Lundi'
+            },
+            {
+              id:8,a:'Gmail',f:'Réception',
+              from:'Amazon',
+              s:'Confirmation de commande',
+              b:'Votre commande est confirmée.',
+              date:'Dimanche'
+            }
+          ];
+
+          let mails=initialMails;
+          try{
+            let saved=localStorage.getItem('mamessagerie');
+            if(saved){
+              let parsed=JSON.parse(saved);
+              if(Array.isArray(parsed))mails=parsed;
+            }
+          }catch(e){}
+
+          function persist(){
+            try{
+              localStorage.setItem(
+                'mamessagerie',
+                JSON.stringify(mails)
+              );
+            }catch(e){}
+          }
+
+          function esc(s){
+            return String(s??'').replace(
+              /[&<>"']/g,
+              c=>({
+                '&':'&amp;',
+                '<':'&lt;',
+                '>':'&gt;',
+                '"':'&quot;',
+                "'":'&#39;'
+              }[c])
+            );
+          }
+
           function toggleNav(){
-          document.getElementById('nav').classList.toggle('hidden');
-          document.getElementById('layout').classList.toggle('no-nav');
+            let n=document.getElementById('nav');
+            let l=document.getElementById('layout');
+            if(l.classList.contains('fullscreen')){
+              back();
+            }
+            n.classList.toggle('hidden');
+            l.classList.toggle(
+              'no-nav',
+              n.classList.contains('hidden')
+            );
           }
+
           function choose(a,f){
-          account=a;folder=f;selected=null;
-          document.getElementById('layout').classList.remove('reading');
-          if(innerWidth<600){document.getElementById('nav').classList.add('hidden')}
-          render();
+            account=a;
+            folder=f;
+            selected=null;
+            lastTap=0;
+            composing=false;
+            document.getElementById('layout')
+              .classList.remove('reading','fullscreen');
+            if(innerWidth<600){
+              document.getElementById('nav')
+                .classList.add('hidden');
+            }
+            render();
           }
+
           function navigation(){
-          let n=document.getElementById('nav');n.innerHTML='';
-          function add(label,a,f){
-          let b=document.createElement('button');b.textContent=label;
-          if(account===a&&folder===f)b.className='active';
-          b.onclick=()=>choose(a,f);n.appendChild(b);
+            let n=document.getElementById('nav');
+            n.innerHTML='';
+
+            function add(label,a,f){
+              let b=document.createElement('button');
+              b.textContent=label;
+              if(account===a&&folder===f){
+                b.className='active';
+              }
+              b.onclick=()=>choose(a,f);
+              n.appendChild(b);
+            }
+
+            add('Tous les comptes','Tous','Réception');
+
+            folders.forEach((f,i)=>{
+              add(icons[i]+' '+f,'Tous',f);
+            });
+
+            accounts.forEach(a=>{
+              let h=document.createElement('h4');
+              h.textContent=a;
+              n.appendChild(h);
+
+              folders.forEach((f,i)=>{
+                add(icons[i]+' '+f,a,f);
+              });
+
+              personal[a].forEach(f=>{
+                add('📁 '+f,a,f);
+              });
+            });
           }
-          add('Tous les comptes','Tous','Réception');
-          folders.forEach(f=>add(f,'Tous',f));
-          accounts.forEach(a=>{
-          let h=document.createElement('h4');h.textContent=a;n.appendChild(h);
-          folders.forEach(f=>add(f,a,f));
-          personal[a].forEach(f=>add('📁 '+f,a,f));
-          });
-          }
+
           function visible(){
-          return mails.filter(m=>(account==='Tous'||m.a===account)&&(folder==='Tous les messages'||(folder==='Favoris'?m.star:m.f===folder))&&(m.from+' '+m.s).toLowerCase().includes(search.toLowerCase()));
+            return mails.filter(m=>
+              (account==='Tous'||m.a===account)&&
+              (
+                folder==='Tous les messages'
+                ? !['Corbeille','Spam'].includes(m.f)
+                : folder==='Favoris'
+                ? m.star&&m.f!=='Corbeille'
+                : m.f===folder
+              )&&
+              (m.from+' '+m.s)
+                .toLowerCase()
+                .includes(search.toLowerCase())
+            );
           }
+
+          function openMail(m){
+            let now=Date.now();
+            let doubleTap=
+              lastMail===m.id&&now-lastTap<450;
+
+            lastMail=m.id;
+            lastTap=now;
+            selected=m.id;
+            composing=false;
+
+            let l=document.getElementById('layout');
+
+            l.classList.add('reading');
+
+            if(doubleTap||innerWidth<600){
+              l.classList.add('fullscreen');
+              lastTap=0;
+            }
+
+            document.querySelectorAll('.mail')
+              .forEach(el=>{
+                el.classList.toggle(
+                  'active',
+                  el.dataset.id===String(selected)
+                );
+              });
+
+            show();
+          }
+
           function render(){
-          navigation();
-          document.getElementById('title').textContent=account+' · '+folder;
-          let list=document.getElementById('list');list.innerHTML='';
-          let v=visible();
-          if(!v.some(m=>m.id===selected))selected=v[0]?.id||null;
-          v.forEach(m=>{
-          let d=document.createElement('div');d.className='mail '+(selected===m.id?'active':'');
-          d.innerHTML='<b>'+esc(m.from)+'</b><p>'+esc(m.s)+'</p><small>'+esc(m.a)+'</small>';
-          d.onclick=()=>{selected=m.id;document.getElementById('layout').classList.add('reading');render()};
-          list.appendChild(d);
-          });
-          if(!v.length)list.textContent='Aucun message';
-          show();
+            navigation();
+
+            document.getElementById('title')
+              .textContent=account+' · '+folder;
+
+            let list=document.getElementById('list');
+            list.innerHTML='';
+
+            let v=visible();
+
+            if(!v.some(m=>m.id===selected)){
+              selected=v[0]?.id||null;
+            }
+
+            v.forEach(m=>{
+              let wrap=document.createElement('div');
+              wrap.className='mailwrap';
+
+              let bg=document.createElement('div');
+              bg.className='deletebg';
+              bg.textContent='🗑 Supprimer';
+              wrap.appendChild(bg);
+
+              let d=document.createElement('div');
+              d.className='mail '+
+                (selected===m.id?'active':'');
+
+              d.dataset.id=m.id;
+
+              d.innerHTML=
+                '<div style="display:flex;justify-content:space-between;gap:4px">'+
+                '<b>'+esc(m.from)+'</b>'+
+                '<small>'+esc(m.date)+'</small></div>'+
+                '<p>'+esc(m.s)+'</p>'+
+                '<small>'+esc(m.a)+
+                (m.star?' · ⭐':'')+'</small>';
+
+              let sx=0;
+              let sy=0;
+              let dx=0;
+              let swiping=false;
+              let ignoreClick=false;
+
+              d.onclick=()=>{
+                if(!ignoreClick)openMail(m);
+              };
+
+              d.addEventListener('touchstart',e=>{
+                sx=e.touches[0].clientX;
+                sy=e.touches[0].clientY;
+                dx=0;
+                swiping=false;
+                ignoreClick=false;
+                d.style.transition='none';
+              },{passive:true});
+
+              d.addEventListener('touchmove',e=>{
+                dx=e.touches[0].clientX-sx;
+                let dy=e.touches[0].clientY-sy;
+
+                if(
+                  dx < -12 &&
+                  Math.abs(dx)>Math.abs(dy)*1.5 &&
+                  m.f!=='Corbeille'
+                ){
+                  swiping=true;
+                }
+
+                if(swiping){
+                  if(e.cancelable)e.preventDefault();
+                  d.style.transform=
+                    'translateX('+Math.min(0,dx)+'px)';
+                }
+              },{passive:false});
+
+              d.addEventListener('touchend',e=>{
+                let endX=e.changedTouches[0].clientX-sx;
+                let endY=e.changedTouches[0].clientY-sy;
+
+                d.style.transition='transform .18s ease';
+
+                if(
+                  swiping &&
+                  endX < -80 &&
+                  Math.abs(endX)>Math.abs(endY)*1.5
+                ){
+                  ignoreClick=true;
+                  if(e.cancelable)e.preventDefault();
+
+                  d.style.transform='translateX(-110%)';
+
+                  setTimeout(()=>{
+                    deleteMail(m.id);
+                  },180);
+                }else{
+                  d.style.transform='translateX(0)';
+                  if(swiping){
+                    ignoreClick=true;
+                    if(e.cancelable)e.preventDefault();
+                  }
+                }
+
+                swiping=false;
+              },{passive:false});
+
+              d.addEventListener('touchcancel',()=>{
+                d.style.transform='translateX(0)';
+                swiping=false;
+                ignoreClick=true;
+              });
+
+              wrap.appendChild(d);
+              list.appendChild(wrap);
+            });
+
+            if(!v.length){
+              list.innerHTML=
+                '<div class="empty">Aucun message</div>';
+            }
+
+            if(!composing)show();
           }
+
           function show(){
-          let p=document.getElementById('preview'),m=mails.find(x=>x.id===selected);
-          if(!m){p.textContent='Aucun message sélectionné';return}
-          p.innerHTML='<button id="back" onclick="back()">← Retour</button><h2>'+esc(m.s)+'</h2><p>De : '+esc(m.from)+'</p><small>'+esc(m.a)+'</small><hr><p style="white-space:pre-wrap">'+esc(m.b)+'</p><hr><div class="toolbar"><button onclick="compose(true)">Répondre</button><button onclick="move(1)">Archiver</button><button onclick="move(2)">Supprimer</button><button onclick="star()">★</button></div><p>Déplacer vers :</p><select id="destination"></select><button onclick="move(3)">Déplacer</button><p><small>Message fictif</small></p>';
-          let s=document.getElementById('destination');
-          [...folders,...personal[m.a]].filter(f=>!['Favoris','Tous les messages'].includes(f)).forEach(f=>s.add(new Option(f,f)));
+            let p=document.getElementById('preview');
+            let m=mails.find(x=>x.id===selected);
+
+            if(!m){
+              p.innerHTML=
+                '<button onclick="back()">← Retour</button>'+
+                '<p>Aucun message sélectionné</p>';
+              return;
+            }
+
+            p.innerHTML=
+              '<button id="back" onclick="back()">← Retour</button>'+
+              '<h2>'+esc(m.s)+'</h2>'+
+              '<p>De : '+esc(m.from)+'</p>'+
+              '<small>'+esc(m.a)+' · '+esc(m.date)+'</small>'+
+              '<hr>'+
+              '<div class="mailbody">'+esc(m.b)+'</div>'+
+              '<hr>'+
+              '<div class="toolbar">'+
+              '<button onclick="compose(true)">↩ Répondre</button>'+
+              '<button onclick="full()">⛶ Plein écran</button>'+
+              '<button onclick="move(1)">Archiver</button>'+
+              '<button class="red" onclick="move(2)">Supprimer</button>'+
+              '<button onclick="star()">'+
+              (m.star?'★':'☆')+'</button>'+
+              '</div>'+
+              '<p>Déplacer vers :</p>'+
+              '<select id="destination"></select>'+
+              '<p><button onclick="move(3)">Déplacer</button></p>'+
+              '<small>Message fictif</small>';
+
+            let s=document.getElementById('destination');
+
+            [...folders,...personal[m.a]]
+              .filter(f=>![
+                'Favoris','Tous les messages'
+              ].includes(f))
+              .forEach(f=>s.add(new Option(f,f)));
           }
-          function back(){document.getElementById('layout').classList.remove('reading')}
+
+          function full(){
+            let l=document.getElementById('layout');
+            l.classList.add('reading','fullscreen');
+          }
+
+          function back(){
+            composing=false;
+            document.getElementById('layout')
+              .classList.remove('reading','fullscreen');
+            lastTap=0;
+            show();
+          }
+
+          function deleteMail(id){
+            let m=mails.find(x=>x.id===id);
+            if(!m||m.f==='Corbeille')return;
+
+            deleted={id:m.id,folder:m.f};
+
+            m.f='Corbeille';
+            persist();
+
+            if(selected===id){
+              selected=null;
+              back();
+            }
+
+            lastTap=0;
+            render();
+
+            document.getElementById('toasttext')
+              .textContent='Message mis à la corbeille';
+
+            document.getElementById('toast')
+              .classList.remove('hidden');
+
+            clearTimeout(toastTimer);
+
+            toastTimer=setTimeout(()=>{
+              document.getElementById('toast')
+                .classList.add('hidden');
+              deleted=null;
+            },6000);
+          }
+
+          function undoDelete(){
+            if(!deleted)return;
+
+            let m=mails.find(x=>x.id===deleted.id);
+
+            if(m)m.f=deleted.folder;
+
+            deleted=null;
+            persist();
+
+            document.getElementById('toast')
+              .classList.add('hidden');
+
+            clearTimeout(toastTimer);
+            render();
+          }
+
           function move(n){
-          let m=mails.find(x=>x.id===selected);if(!m)return;
-          m.f=n===1?'Archives':n===2?'Corbeille':document.getElementById('destination').value;
-          selected=null;back();render();
+            let m=mails.find(x=>x.id===selected);
+            if(!m)return;
+
+            if(n===2){
+              deleteMail(m.id);
+              return;
+            }
+
+            m.f=n===1
+              ?'Archives'
+              :document.getElementById('destination').value;
+
+            persist();
+            selected=null;
+            back();
+            render();
           }
-          function star(){let m=mails.find(x=>x.id===selected);if(m)m.star=!m.star;render()}
+
+          function star(){
+            let m=mails.find(x=>x.id===selected);
+            if(m)m.star=!m.star;
+            persist();
+            render();
+          }
+
           function compose(reply=false){
-          let m=mails.find(x=>x.id===selected);
-          document.getElementById('layout').classList.add('reading');
-          document.getElementById('preview').innerHTML='<h2>Nouveau message</h2><p>Compte</p><select id="sender"><option>Orange</option><option>Gmail</option><option>iCloud</option></select><p>Destinataire</p><input id="to"><p>Objet</p><input id="subject"><p>Message</p><textarea id="body" rows="8"></textarea><p class="toolbar"><button class="blue" onclick="save(true)">Envoyer (simulation)</button><button onclick="save(false)">Brouillon</button><button onclick="back();render()">Annuler</button></p>';
-          if(reply&&m){document.getElementById('to').value=m.from;document.getElementById('subject').value='Re: '+m.s;document.getElementById('sender').value=m.a}
+            let m=mails.find(x=>x.id===selected);
+            composing=true;
+
+            document.getElementById('layout')
+              .classList.add('reading','fullscreen');
+
+            document.getElementById('preview').innerHTML=
+              '<button onclick="back()">← Retour</button>'+
+              '<h2>Nouveau message</h2>'+
+              '<p>Compte</p>'+
+              '<select id="sender">'+
+              '<option>Orange</option>'+
+              '<option>Gmail</option>'+
+              '<option>iCloud</option></select>'+
+              '<p>Destinataire</p>'+
+              '<input id="to" type="email">'+
+              '<p>Objet</p>'+
+              '<input id="subject">'+
+              '<p>Message</p>'+
+              '<textarea id="body" rows="10"></textarea>'+
+              '<p class="toolbar">'+
+              '<button class="blue" onclick="save(true)">Envoyer (simulation)</button>'+
+              '<button onclick="save(false)">Brouillon</button>'+
+              '<button onclick="back()">Annuler</button>'+
+              '</p>';
+
+            if(accounts.includes(account)){
+              document.getElementById('sender')
+                .value=account;
+            }
+
+            if(reply&&m){
+              document.getElementById('to').value=m.from;
+              document.getElementById('subject')
+                .value='Re: '+m.s;
+              document.getElementById('sender').value=m.a;
+            }
           }
+
           function save(send){
-          let a=document.getElementById('sender').value;
-          let f=send?'Envoyés':'Brouillons';
-          mails.push({id:Date.now(),a:a,f:f,from:'Moi',s:document.getElementById('subject').value,b:document.getElementById('body').value});
-          choose(a,f);
+            let a=document.getElementById('sender').value;
+            let f=send?'Envoyés':'Brouillons';
+
+            mails.unshift({
+              id:Date.now(),
+              a:a,
+              f:f,
+              from:'Moi',
+              to:document.getElementById('to').value,
+              s:document.getElementById('subject').value,
+              b:document.getElementById('body').value,
+              date:'Aujourd’hui'
+            });
+
+            persist();
+            composing=false;
+            choose(a,f);
           }
-          if(innerWidth<600)document.getElementById('nav').classList.add('hidden');
+
+          if(innerWidth<600){
+            document.getElementById('nav')
+              .classList.add('hidden');
+          }
+
+          window.addEventListener('resize',()=>{
+            if(innerWidth>=600){
+              document.getElementById('nav')
+                .classList.remove('hidden');
+              document.getElementById('layout')
+                .classList.remove('no-nav');
+            }else{
+              document.getElementById('nav')
+                .classList.add('hidden');
+            }
+          });
+
           render();
           </script>
           </body>
@@ -255,5 +894,5 @@ jobs:
       - name: Publier APK
         uses: actions/upload-artifact@v4
         with:
-          name: MaMessagerie
+          name: MaMessagerie-V03
           path: app/build/outputs/apk/debug/app-debug.apk
