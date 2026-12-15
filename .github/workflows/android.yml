@@ -32,7 +32,7 @@ jobs:
           android {
            namespace 'fr.mamessagerie'
            compileSdk 35
-           defaultConfig { applicationId 'fr.mamessagerie'; minSdk 26; targetSdk 34; versionCode 77; versionName '1.5.4' }
+           defaultConfig { applicationId 'fr.mamessagerie'; minSdk 26; targetSdk 34; versionCode 78; versionName '1.5.5' }
            signingConfigs { permanent { storeFile file(System.getProperty("user.home") + "/.android/debug.keystore"); storePassword "android"; keyAlias "androiddebugkey"; keyPassword "android" } }
            buildTypes { debug { signingConfig signingConfigs.permanent } }
            packaging { resources { excludes += ['META-INF/LICENSE*','META-INF/NOTICE*','META-INF/DEPENDENCIES'] } }
@@ -359,6 +359,15 @@ jobs:
 # Dépôt : reuletl/Reuletl-wanadoo.fr
 # Branche : main
 # Workflow : .github/workflows/android.yml
-# Version cible : 1.5.4 (versionCode 77)
+# Version cible : 1.5.5 (versionCode 78)
 # Version précédente (code) : 76
-# Modification : thème, police, taille et couleurs communs aux fenêtres internes, alertes et aperçus.
+# Modification : test de mise à jour Android sans changement fonctionnel.
+
+# Projet : Ma Messagerie
+# Identifiant : fr.mamessagerie
+# Dépôt : reuletl/Reuletl-wanadoo.fr
+# Branche : main
+# Workflow : .github/workflows/android.yml
+# Version GitHub : 1.5.5 (versionCode 78)
+# Version installée (code) : 77
+# Conserver les fonctionnalités existantes et augmenter le versionCode au-delà de 78. Demander la modification souhaitée.
