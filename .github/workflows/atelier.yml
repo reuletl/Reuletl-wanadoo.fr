@@ -6,7 +6,7 @@
 # V1.7.2 : Zoom tactile à deux doigts, mémorisé par appareil.
 # V1.7.2 : Versions et mises à jour directement sous le projet sélectionné.
 # Modifications : Refonte visuelle avec mascotte, cartes de projet, parcours interactif, progression réelle et panneaux techniques repliables.
-name: Mon Atelier IA V1.7.7
+name: Mon Atelier IA V1.7.8
 'on':
   push:
     paths:
@@ -789,7 +789,7 @@ jobs:
         EOF
         cat > app/build.gradle <<'EOF'
         plugins { id 'com.android.application' version '8.7.3' }
-        android { namespace 'fr.monatelieria'; compileSdk 35; defaultConfig { applicationId 'fr.monatelieria'; minSdk 26; targetSdk 34; versionCode 177; versionName '1.7.7' }; signingConfigs { permanent { storeFile file(System.getProperty('user.home') + '/.android/debug.keystore'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }; buildTypes { debug { signingConfig signingConfigs.permanent } } }
+        android { namespace 'fr.monatelieria'; compileSdk 35; defaultConfig { applicationId 'fr.monatelieria'; minSdk 26; targetSdk 34; versionCode 178; versionName '1.7.8' }; signingConfigs { permanent { storeFile file(System.getProperty('user.home') + '/.android/debug.keystore'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }; buildTypes { debug { signingConfig signingConfigs.permanent } } }
         dependencies { implementation 'androidx.core:core:1.13.1'; implementation 'org.yaml:snakeyaml:2.3' }
         EOF
         cat > app/src/main/res/values/styles.xml <<'EOF'
@@ -1037,7 +1037,28 @@ jobs:
         printf '%s\n' "$report"
         actual=$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
         test "$expected" = "$actual" || { echo 'Signature APK incompatible avec la clé permanente'; exit 1; }
+    - name: Diagnostic APK
+      run: |
+        set -eu
+        export LC_ALL=C
+        apk=app/build/outputs/apk/debug/app-debug.apk
+        sdk=/usr/local/lib/android/sdk/build-tools/35.0.0
+        {
+          echo '=== Signature et certificat ==='
+          "$sdk/apksigner" verify --verbose --print-certs "$apk"
+          echo '=== Identité et version ==='
+          "$sdk/aapt" dump badging "$apk"
+          echo '=== Autorisations ==='
+          "$sdk/aapt" dump permissions "$apk"
+          echo '=== Empreinte du fichier APK ==='
+          sha256sum "$apk"
+        } > diagnostic-apk.txt
+        cat diagnostic-apk.txt
     - uses: actions/upload-artifact@v4
       with:
-        name: MonAtelierIA-V162
+        name: Diagnostic-APK-V178
+        path: diagnostic-apk.txt
+    - uses: actions/upload-artifact@v4
+      with:
+        name: MonAtelierIA-V178
         path: app/build/outputs/apk/debug/app-debug.apk
