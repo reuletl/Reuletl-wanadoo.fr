@@ -1,3 +1,4 @@
+# V1.7.9 : compilation release non debuggable, même clé permanente.
 # Modifications : Fenêtres personnalisées, bandeaux colorés, listes de sélection et boutons 3D, sans modification des actions.
 # Modifications : Boutons 3D prononcés, socle épais, biseau et enfoncement mécanique.
 # V1.7.2 : Boutons en relief, dégradé, ombre et enfoncement tactile.
@@ -6,7 +7,7 @@
 # V1.7.2 : Zoom tactile à deux doigts, mémorisé par appareil.
 # V1.7.2 : Versions et mises à jour directement sous le projet sélectionné.
 # Modifications : Refonte visuelle avec mascotte, cartes de projet, parcours interactif, progression réelle et panneaux techniques repliables.
-name: Mon Atelier IA V1.7.8
+name: Mon Atelier IA V1.7.9
 'on':
   push:
     paths:
@@ -789,7 +790,7 @@ jobs:
         EOF
         cat > app/build.gradle <<'EOF'
         plugins { id 'com.android.application' version '8.7.3' }
-        android { namespace 'fr.monatelieria'; compileSdk 35; defaultConfig { applicationId 'fr.monatelieria'; minSdk 26; targetSdk 34; versionCode 178; versionName '1.7.8' }; signingConfigs { permanent { storeFile file(System.getProperty('user.home') + '/.android/debug.keystore'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }; buildTypes { debug { signingConfig signingConfigs.permanent } } }
+        android { namespace 'fr.monatelieria'; compileSdk 35; defaultConfig { applicationId 'fr.monatelieria'; minSdk 26; targetSdk 34; versionCode 179; versionName '1.7.9' }; signingConfigs { permanent { storeFile file(System.getProperty('user.home') + '/.android/debug.keystore'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }; buildTypes { release { signingConfig signingConfigs.permanent; debuggable false; minifyEnabled false } } }
         dependencies { implementation 'androidx.core:core:1.13.1'; implementation 'org.yaml:snakeyaml:2.3' }
         EOF
         cat > app/src/main/res/values/styles.xml <<'EOF'
@@ -1027,13 +1028,13 @@ jobs:
         printf %s "$MAIL_SIGNING_KEY" | base64 --decode > "$HOME/.android/debug.keystore"
         keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
     - name: Compiler
-      run: gradle :app:assembleDebug --no-daemon
+      run: gradle :app:assembleRelease --no-daemon
     - name: Vérifier la signature APK
       run: |
         set -eu
         export LC_ALL=C
         expected=$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f1)
-        report=$(/usr/local/lib/android/sdk/build-tools/35.0.0/apksigner verify --print-certs app/build/outputs/apk/debug/app-debug.apk)
+        report=$(/usr/local/lib/android/sdk/build-tools/35.0.0/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk)
         printf '%s\n' "$report"
         actual=$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
         test "$expected" = "$actual" || { echo 'Signature APK incompatible avec la clé permanente'; exit 1; }
@@ -1041,7 +1042,7 @@ jobs:
       run: |
         set -eu
         export LC_ALL=C
-        apk=app/build/outputs/apk/debug/app-debug.apk
+        apk=app/build/outputs/apk/release/app-release.apk
         sdk=/usr/local/lib/android/sdk/build-tools/35.0.0
         {
           echo '=== Signature et certificat ==='
@@ -1054,11 +1055,12 @@ jobs:
           sha256sum "$apk"
         } > diagnostic-apk.txt
         cat diagnostic-apk.txt
+        if grep -q "^application-debuggable" diagnostic-apk.txt; then echo "APK debuggable inattendu"; exit 1; fi
     - uses: actions/upload-artifact@v4
       with:
-        name: Diagnostic-APK-V178
+        name: Diagnostic-APK-V179
         path: diagnostic-apk.txt
     - uses: actions/upload-artifact@v4
       with:
-        name: MonAtelierIA-V178
-        path: app/build/outputs/apk/debug/app-debug.apk
+        name: MonAtelierIA-V179
+        path: app/build/outputs/apk/release/app-release.apk
