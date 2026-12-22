@@ -1,0 +1,302 @@
+# Projet : Mon Trading IA
+# Identifiant : fr.montradingia
+# Dépôt : reuletl/Reuletl-wanadoo.fr
+# Branche : main
+# Workflow : .github/workflows/nouveau.yml
+# Version cible : 1.0.1 (versionCode 2)
+# Correction : déclencheur conforme au chemin enregistré dans Mon Atelier IA. Aucun ordre réel. Utilise le secret de signature MAIL_SIGNING_KEY déjà prévu par Ma Messagerie.
+name: Mon Trading IA V1.0.1
+'on':
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/nouveau.yml
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Créer le projet Android
+        run: |
+          set -eu
+          mkdir -p app/src/main/java/fr/montradingia app/src/main/assets app/src/main/res/drawable
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'MonTradingIA'
+          include ':app'
+          EOF
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+           namespace 'fr.montradingia'
+           compileSdk 35
+           defaultConfig { applicationId 'fr.montradingia'; minSdk 26; targetSdk 34; versionCode 2; versionName '1.0.1' }
+           signingConfigs { permanent { storeFile file(System.getProperty("user.home") + "/.android/debug.keystore"); storePassword "android"; keyAlias "androiddebugkey"; keyPassword "android" } }
+           buildTypes { debug { signingConfig signingConfigs.permanent } }
+           compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          EOF
+          cat > app/src/main/java/fr/montradingia/MainActivity.java <<'MONTRADING_END'
+          package fr.montradingia;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.*;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.widget.Toast;
+          import org.json.JSONObject;
+          import java.net.*;
+          import java.io.*;
+          import java.nio.charset.StandardCharsets;
+          import java.util.concurrent.*;
+          public class MainActivity extends Activity {
+           private WebView web;
+           private final ExecutorService worker=Executors.newSingleThreadExecutor();
+           private static final String HOME="file:///android_asset/index.html";
+           @Override public void onCreate(Bundle b){
+            super.onCreate(b);
+            getWindow().setStatusBarColor(0xff0b1522);getWindow().setNavigationBarColor(0xff101e2e);
+            web=new WebView(this);web.setBackgroundColor(0xff0b1522);
+            WebSettings w=web.getSettings();w.setJavaScriptEnabled(true);w.setDomStorageEnabled(true);
+            w.setAllowFileAccess(false);w.setAllowContentAccess(false);w.setAllowFileAccessFromFileURLs(false);w.setAllowUniversalAccessFromFileURLs(false);
+            w.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            web.setWebViewClient(new WebViewClient(){
+             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return !HOME.equals(r.getUrl().toString());}
+             @Override public boolean shouldOverrideUrlLoading(WebView v,String url){return !HOME.equals(url);}
+            });
+            web.setWebChromeClient(new WebChromeClient());web.addJavascriptInterface(new Bridge(),"Native");setContentView(web);web.loadUrl(HOME);
+           }
+           @Override protected void onDestroy(){worker.shutdownNow();if(web!=null){web.removeJavascriptInterface("Native");web.destroy();web=null;}super.onDestroy();}
+           private String enc(String x)throws Exception{return URLEncoder.encode(x,"UTF-8");}
+           private String url(String type,String arg,String key)throws Exception{
+            if("prices".equals(type)){
+             if(!arg.matches("AAPL|SPY|BTC/USD|XAU/USD|EUR/USD|WTI")||!key.matches("[A-Za-z0-9_-]{1,128}"))throw new IllegalArgumentException("Clé ou symbole invalide.");
+             return "https://api.twelvedata.com/time_series?interval=1day&outputsize=81&symbol="+enc(arg)+"&apikey="+enc(key);
+            }
+            if("news".equals(type)){
+             String q;
+             switch(arg){
+              case "geo":q="(sanctions OR geopolitics OR tariffs)";break;
+              case "ma":q="(merger OR acquisition OR takeover OR divestiture)";break;
+              case "energy":q="(oil OR natural gas OR wheat)";break;
+              default:throw new IllegalArgumentException("Thème invalide.");
+             }
+             return "https://api.gdeltproject.org/api/v2/doc/doc?query="+enc(q)+"&mode=ArtList&format=json&maxrecords=12&timespan=3d&sort=DateDesc";
+            }
+            if("weather".equals(type)){
+             double[][] zones={{51.92,4.48},{41.88,-87.63},{29.76,-95.37},{31.23,121.47}};
+             int i=Integer.parseInt(arg);if(i<0||i>=zones.length)throw new IllegalArgumentException("Zone invalide.");
+             return "https://api.open-meteo.com/v1/forecast?latitude="+zones[i][0]+"&longitude="+zones[i][1]+"&daily=temperature_2m_max,precipitation_sum,wind_speed_10m_max&timezone=auto&forecast_days=7";
+            }
+            throw new IllegalArgumentException("Service inconnu.");
+           }
+           private String get(String url)throws Exception{
+            HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+            c.setConnectTimeout(12000);c.setReadTimeout(18000);c.setInstanceFollowRedirects(false);c.setRequestProperty("Accept","application/json");c.setRequestProperty("User-Agent","MonTradingIA/1.0.1");
+            try{
+             int code=c.getResponseCode();if(code!=200)throw new IOException("Service externe : HTTP "+code+" (quota, clé ou disponibilité).");
+             try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+              byte[] buf=new byte[4096];int n;while((n=in.read(buf))!=-1){if(out.size()+n>1500000)throw new IOException("Réponse trop volumineuse.");out.write(buf,0,n);}
+              return new String(out.toByteArray(),StandardCharsets.UTF_8);
+             }
+            }finally{c.disconnect();}
+           }
+           private void result(String id,boolean ok,String raw){
+            runOnUiThread(()->{if(web!=null)web.evaluateJavascript("window.apiResult("+JSONObject.quote(id)+","+ok+","+JSONObject.quote(raw)+");",null);});
+           }
+           public class Bridge{
+            @JavascriptInterface public String load(){return getSharedPreferences("trading",MODE_PRIVATE).getString("state","null");}
+            @JavascriptInterface public void save(String raw){if(raw!=null&&raw.length()<2000000)getSharedPreferences("trading",MODE_PRIVATE).edit().putString("state",raw).apply();}
+            @JavascriptInterface public void open(String target){runOnUiThread(()->{try{Uri u=Uri.parse(target);if(!"https".equals(u.getScheme())&&!"http".equals(u.getScheme()))return;if(u.getHost()==null)return;startActivity(new Intent(Intent.ACTION_VIEW,u));}catch(Exception e){Toast.makeText(MainActivity.this,"Lien indisponible.",Toast.LENGTH_SHORT).show();}});}
+            @JavascriptInterface public void fetch(String id,String type,String arg,String key){
+             worker.execute(()->{try{result(id,true,get(url(type,arg,key)));}catch(IllegalArgumentException e){result(id,false,"Paramètre API invalide.");}catch(IOException e){String m=e.getMessage();result(id,false,m!=null&&m.startsWith("Service externe : HTTP")?m:"Connexion indisponible ou délai dépassé.");}catch(Exception e){result(id,false,"Service indisponible.");}});
+            }
+           }
+          }
+          MONTRADING_END
+          cat > app/src/main/AndroidManifest.xml <<'MONTRADING_END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+           <uses-permission android:name="android.permission.INTERNET"/>
+           <application android:label="Mon Trading IA" android:icon="@drawable/logo" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar">
+           <activity android:name=".MainActivity" android:exported="true" android:resizeableActivity="true" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize" android:windowSoftInputMode="adjustResize">
+           <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+           </activity></application>
+          </manifest>
+          MONTRADING_END
+          cat > app/src/main/res/drawable/logo.xml <<'MONTRADING_END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+           <path android:fillColor="#142336" android:pathData="M0,0h108v108h-108z"/>
+           <path android:fillColor="#1B544A" android:pathData="M18,18h72v72h-72z"/>
+           <path android:strokeColor="#67E7BC" android:strokeWidth="8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M29,73L48,54L59,62L80,35M61,35H80V54"/>
+          </vector>
+          MONTRADING_END
+          cat > app/src/main/assets/index.html <<'MONTRADING_END'
+          <!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><title>Mon Trading IA</title><link rel="stylesheet" href="style.css"></head><body>
+          <header><div class="brand"><div class="mark">↗</div><div><h1>Mon Trading IA</h1><p>V1.0.1 · Laboratoire de stratégie</p></div></div><span class="pill">SIMULATION</span></header>
+          <main id="main"></main>
+          <nav id="nav" aria-label="Navigation"><button data-tab="strategy"><span>◉</span>Stratégie</button><button data-tab="markets"><span>↗</span>Marchés</button><button data-tab="wallet"><span>▤</span>Portefeuille</button><button data-tab="watch"><span>◎</span>Veille</button></nav>
+          <div id="toast" role="status" aria-live="polite"></div><script src="engine.js"></script><script src="app.js"></script></body></html>
+          MONTRADING_END
+          cat > app/src/main/assets/style.css <<'MONTRADING_END'
+          :root{color-scheme:dark;--bg:#0b1522;--panel:#142336;--line:#25394e;--text:#eef5ff;--muted:#a9bdd1;--green:#67e7bc;--amber:#ffd29a;font:16px system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);padding-bottom:92px}header{position:sticky;top:0;z-index:2;background:#0b1522f5;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:15px 18px;gap:8px}.brand{display:flex;align-items:center;gap:10px}.mark{background:#1b544a;color:var(--green);font-size:29px;font-weight:800;border-radius:12px;width:43px;height:43px;display:grid;place-items:center}h1{font-size:19px;margin:0}header p{font-size:11px;color:var(--muted);margin:3px 0 0}.pill{font-size:10px;font-weight:800;letter-spacing:.08em;background:#1a3e37;color:var(--green);padding:7px;border-radius:8px}main{max-width:1000px;margin:auto;padding:20px 16px}h2{font-size:26px;margin:0 0 7px;letter-spacing:-.03em}h3{font-size:18px;margin:0 0 12px}p{line-height:1.48;margin:8px 0}.muted,small{color:var(--muted);font-size:13px;line-height:1.5}.section{margin-bottom:16px;padding:17px;border-radius:17px;background:var(--panel);border:1px solid var(--line)}.hero{background:linear-gradient(125deg,#183d42,#142336 75%)}.big{font-size:36px;font-weight:750;letter-spacing:-.04em;margin:5px 0;color:var(--green)}.row{display:flex;justify-content:space-between;align-items:center;gap:10px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px}.tile{background:#0e1c2b;border-radius:12px;padding:12px}.tile strong{display:block;font-size:20px;margin-top:6px}label{display:block;margin:12px 0 6px;font-weight:650;font-size:14px}input,select,textarea,button{font:inherit}input:not([type=checkbox]),select,textarea{width:100%;padding:12px;background:#0a1725;border:1px solid #3c5269;color:var(--text);border-radius:10px;min-height:44px}textarea{resize:vertical}button{border:0;border-radius:11px;padding:12px 14px;background:#67e7bc;color:#09241e;font-weight:750;min-height:44px;cursor:pointer}button.secondary{color:var(--text);background:#263e55}button.danger{background:#512b36;color:#ffd2d4}button:disabled{opacity:.5;cursor:default}.full{width:100%;margin-top:12px}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.warning{border-left:3px solid var(--amber);padding:8px 12px;color:var(--amber);font-size:13px;background:#3a3128;border-radius:6px}.good{color:var(--green)}.bad{color:#ffacb0}.choice{display:flex;gap:8px;align-items:center;margin:8px 0}.choice input{width:20px;height:20px;accent-color:var(--green)}nav{position:fixed;bottom:0;left:0;right:0;z-index:3;display:flex;justify-content:center;background:#101e2e;border-top:1px solid var(--line);padding:8px 5px max(10px,env(safe-area-inset-bottom));gap:4px}nav button{flex:1;max-width:240px;background:transparent;color:var(--muted);font-size:11px;padding:7px 3px}nav button span{display:block;font-size:24px;line-height:1.2}nav button.active{background:#1c3e42;color:var(--green)}#toast{display:none;position:fixed;z-index:4;bottom:90px;left:16px;right:16px;max-width:670px;margin:auto;background:#29455b;padding:13px;border-radius:12px;box-shadow:0 4px 20px #0007}.split{display:grid;gap:12px}details summary{cursor:pointer;color:var(--green);font-weight:bold;padding:8px 0}.entry{border-top:1px solid var(--line);padding:12px 0}.entry:first-child{border-top:0}.tag{display:inline-block;font-size:11px;border:1px solid #3c5269;border-radius:6px;padding:4px 7px;color:var(--muted)}.spark{width:100%;height:100px;display:block;margin:10px 0}.num{text-align:right;font-variant-numeric:tabular-nums}a{color:var(--green)}@media(min-width:650px){.split{grid-template-columns:1fr 1fr}.section{padding:21px}}
+          MONTRADING_END
+          cat > app/src/main/assets/engine.js <<'MONTRADING_END'
+          "use strict";
+          const ASSETS=[
+           {id:"EQ",name:"Actions diversifiées",kind:"Actions",price:100,drift:.0006,vol:.013,symbol:"AAPL"},
+           {id:"ETF",name:"ETF monde",kind:"ETF",price:120,drift:.00045,vol:.009,symbol:"SPY"},
+           {id:"BTC",name:"Bitcoin",kind:"Crypto",price:60000,drift:.001,vol:.036,symbol:"BTC/USD"},
+           {id:"GOLD",name:"Or",kind:"Matières premières",price:2300,drift:.00035,vol:.012,symbol:"XAU/USD"},
+           {id:"FX",name:"EUR/USD",kind:"Forex",price:1.10,drift:.0001,vol:.005,symbol:"EUR/USD"},
+           {id:"OIL",name:"Pétrole",kind:"Matières premières",price:75,drift:.0003,vol:.025,symbol:"WTI"}
+          ];
+          const FEE=.002, profiles={Prudent:{loss:3,allocation:.2},Modéré:{loss:7,allocation:.3},Dynamique:{loss:15,allocation:.45}};
+          const sum=a=>a.reduce((x,y)=>x+y,0);
+          function rng(s){s.seed=(Math.imul(s.seed,1664525)+1013904223)>>>0;return (s.seed+.5)/4294967296;}
+          function noise(s){return Math.sqrt(-2*Math.log(rng(s)))*Math.cos(2*Math.PI*rng(s));}
+          function fresh(cap=1000,profile="Modéré",goal=5,days=30,loss=7){
+           const s={schema:1,capital:cap,cash:cap,profile,goal,days,loss,day:0,seed:Math.floor(Math.random()*4294967296),series:{},positions:{},trades:[],history:[cap],context:{},notes:[],markets:["Actions","ETF","Crypto","Matières premières","Forex"]};
+           ASSETS.forEach(a=>{let p=a.price;const v=[];for(let i=0;i<80;i++){p*=Math.exp(a.drift+a.vol*noise(s));v.push(p);}s.series[a.id]=v;});return s;
+          }
+          function last(s,id){const a=s.series[id];return a[a.length-1];}
+          function equity(s){return s.cash+sum(Object.entries(s.positions).map(([id,p])=>p.qty*last(s,id)*(1-FEE)));}
+          function metrics(values,days,goal,loss){
+           const v=values.filter(x=>Number.isFinite(x)&&x>0);if(v.length<21)return null;
+           const n=Math.min(v.length-1,60),r=[];for(let i=v.length-n;i<v.length;i++)r.push(Math.log(v[i]/v[i-1]));
+           const m=sum(r)/n,sd=Math.sqrt(sum(r.map(x=>(x-m)**2))/(n-1));
+           const t=Math.max(1,days),momentum=(v[v.length-1]/v[v.length-21]-1)*100;
+           const base=(Math.exp(m*t)-1)*100,down=Math.max(-100,(Math.exp(m*t-1.645*sd*Math.sqrt(t))-1)*100),up=(Math.exp(m*t+1.645*sd*Math.sqrt(t))-1)*100;
+           if(![base,down,up,momentum].every(Number.isFinite))return null;
+           return {base,down,up,momentum,vol:sd*100,score:base/(Math.max(1,-down)+1),fits:base>=goal&&down>=-loss};
+          }
+          function scan(s){return ASSETS.filter(a=>s.markets.includes(a.kind)).map(a=>{
+           const m=metrics(s.series[a.id],Math.max(1,s.days-s.day),s.goal,s.loss);
+           return {...a,...m,context:s.context[a.id]||"Neutre"};
+           }).sort((a,b)=>b.score-a.score);}
+          function advance(s,n=1){for(let i=0;i<n&&s.day<s.days;i++){s.day++;const common=noise(s);ASSETS.forEach(a=>{const effect=s.context[a.id]==="Favorable"?.25:s.context[a.id]==="Défavorable"?-.25:0;const p=last(s,a.id)*Math.exp(a.drift+a.vol*(.25*common+Math.sqrt(1-.25**2)*noise(s)+effect));s.series[a.id].push(p);});s.history.push(equity(s));}}
+          function drawdown(s){let peak=s.history[0],max=0;for(const x of [...s.history,equity(s)]){peak=Math.max(peak,x);max=Math.max(max,(peak-x)/peak*100);}return max;}
+          function buy(s,id,amount){
+           const a=ASSETS.find(x=>x.id===id);if(!a||!s.markets.includes(a.kind))throw Error("Marché non autorisé.");
+           if(!Number.isFinite(amount)||amount<=0||amount>s.cash)throw Error("Montant invalide ou espèces insuffisantes.");
+           if(s.day>=s.days)throw Error("Horizon terminé.");
+           const value=equity(s);if(value<=s.capital*(1-s.loss/100)||drawdown(s)>=s.loss)throw Error("Limite de perte atteinte : nouveaux achats bloqués.");
+           const p=s.positions[id]||{qty:0,cost:0};
+           if(p.qty*last(s,id)+amount>value*profiles[s.profile].allocation+0.001)throw Error("Plafond par actif dépassé.");
+           const m=metrics(s.series[id],Math.max(1,s.days-s.day),s.goal,s.loss);
+           const exposure=sum(Object.entries(s.positions).map(([k,pos])=>Math.max(0,-metrics(s.series[k],Math.max(1,s.days-s.day),s.goal,s.loss).down)*pos.qty*last(s,k)/100));
+           const stressAfter=exposure+amount*Math.max(0,-m.down)/100+2*FEE*amount;
+           if(stressAfter>Math.max(0,value-s.capital*(1-s.loss/100)))throw Error("Budget de perte de scénario dépassé.");
+           const q=amount*(1-FEE)/last(s,id);p.qty+=q;p.cost+=amount;s.positions[id]=p;s.cash-=amount;
+           s.trades.unshift({day:s.day,id,side:"Achat",amount,fee:amount*FEE});s.history[s.history.length-1]=equity(s);
+          }
+          function sell(s,id){const p=s.positions[id];if(!p)throw Error("Aucune position.");const gross=p.qty*last(s,id),net=gross*(1-FEE);s.cash+=net;delete s.positions[id];s.trades.unshift({day:s.day,id,side:"Vente",amount:net,fee:gross*FEE,pnl:net-p.cost});s.history[s.history.length-1]=equity(s);}
+          if(typeof module!=="undefined")module.exports={ASSETS,fresh,last,equity,metrics,scan,advance,buy,sell,drawdown};
+          MONTRADING_END
+          cat > app/src/main/assets/app.js <<'MONTRADING_END'
+          "use strict";
+          const $=id=>document.getElementById(id);
+          const esc=x=>String(x??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+          const euro=x=>x.toLocaleString("fr-FR",{style:"currency",currency:"EUR"});
+          const pct=x=>(x>=0?"+":"")+x.toFixed(2).replace(".",",")+" %";
+          const cls=x=>x>=0?"good":"bad";
+          const button=(txt,act,extra="",style="secondary")=>'<button class="'+style+'" data-act="'+act+'" '+extra+'>'+txt+'</button>';
+          let s;try{const raw=window.Native?Native.load():localStorage.getItem("trade-v1");s=JSON.parse(raw);if(s?.schema!==1)throw Error();}catch(e){s=fresh();}
+          let tab="strategy",live=[],news=[],weather=null,status="",busy=false,seq=0,pending={},toastTimer,apiKey="",marketFilter="Tous";
+          const zones=[["Europe du Nord",51.92,4.48],["Midwest agricole américain",41.88,-87.63],["Golfe du Mexique",29.76,-95.37],["Asie industrielle",31.23,121.47]];
+          function save(){try{const raw=JSON.stringify(s);window.Native?Native.save(raw):localStorage.setItem("trade-v1",raw);}catch(e){toast("Sauvegarde impossible.");}}
+          function toast(t){$("toast").textContent=t;$("toast").style.display="block";clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").style.display="none",4500);}
+          function request(type,arg,key=""){return new Promise((resolve,reject)=>{if(!window.Native){reject(Error("Connexion API disponible sur Android."));return;}const id=String(++seq);const timer=setTimeout(()=>{delete pending[id];reject(Error("Délai dépassé."));},35000);pending[id]=(ok,data)=>{clearTimeout(timer);ok?resolve(data):reject(Error(data));};Native.fetch(id,type,arg,key);});}
+          window.apiResult=(id,ok,raw)=>{const f=pending[id];if(!f)return;delete pending[id];if(!ok){f(false,raw);return;}try{f(true,JSON.parse(raw));}catch(e){f(false,"Réponse non JSON ou service temporairement indisponible.");}};
+          function chart(a){let lo=Math.min(...a),hi=Math.max(...a);if(hi===lo){lo*=.99;hi*=1.01;}const pts=a.map((v,i)=>[8+i*304/Math.max(1,a.length-1),87-(v-lo)*74/(hi-lo)].join(",")).join(" ");return '<svg class="spark" viewBox="0 0 320 100" preserveAspectRatio="none" role="img" aria-label="Courbe de valeur virtuelle"><path d="M8 87H312 M8 50H312 M8 13H312" stroke="#30455b" fill="none" stroke-dasharray="4 5"/><polyline points="'+pts+'" fill="none" stroke="#67e7bc" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg>';}
+          function summary(){let e=equity(s),p=(e/s.capital-1)*100;return '<div class="section hero"><div class="muted">Valeur virtuelle nette de frais estimés</div><div class="big">'+euro(e)+'</div><div class="row"><strong class="'+cls(p)+'">'+pct(p)+'</strong><span class="tag">Jour '+s.day+' / '+s.days+'</span></div>'+chart(s.history)+'<div class="grid"><div class="tile"><small>Espèces</small><strong>'+euro(s.cash)+'</strong></div><div class="tile"><small>Objectif</small><strong>'+euro(s.capital*(1+s.goal/100))+'</strong></div></div></div>';}
+          function strategy(){return '<h2>Ta stratégie</h2><p class="muted">Choisis un objectif, une échéance et un budget de perte. Le simulateur peut ne proposer aucun achat.</p>'+summary()+'<div class="split"><section class="section"><h3>Paramètres</h3><label for="capital">Capital de départ (€)</label><input id="capital" type="number" min="10" max="10000000" step="1" value="'+s.capital+'"><label for="risk">Profil de risque</label><select id="risk">'+Object.keys(profiles).map(p=>'<option '+(p===s.profile?"selected":"")+'>'+p+'</option>').join("")+'</select><label for="loss">Perte maximale souhaitée (%)</label><input id="loss" type="number" min="0.5" max="30" step="0.5" value="'+s.loss+'"><label for="goal">Objectif de gain (%)</label><input id="goal" type="number" min="0.1" max="100" step="0.1" value="'+s.goal+'"><label for="days">Horizon de simulation (jours)</label><select id="days">'+[1,7,30,90,180,365].map(d=>'<option value="'+d+'" '+(d===s.days?"selected":"")+'>'+d+' jours</option>').join("")+'</select><p class="muted">Le plafond de perte bloque les nouveaux achats mais ne garantit pas la protection du capital, même en simulation.</p></section><section class="section"><h3>Marchés autorisés</h3>'+["Actions","ETF","Crypto","Matières premières","Forex"].map(m=>'<label class="choice"><input type="checkbox" name="market" value="'+esc(m)+'" '+(s.markets.includes(m)?"checked":"")+'>'+esc(m)+'</label>').join("")+'<div class="warning">Un gain élevé sur une courte durée peut être incompatible avec un risque modéré. Objectif ≠ rendement attendu.</div>'+button("Appliquer / créer une stratégie","apply","",'full')+'<p class="muted">Modifier le capital ou la durée après le début du test nécessite une nouvelle simulation.</p></section></div>';}
+          function markets(){let list=scan(s),f=list.filter(a=>a.fits&&a.context!=="Défavorable");return '<h2>Opportunités virtuelles</h2><p class="muted">Six instruments représentatifs fictifs, triés par rendement de scénario divisé par le risque. Aucun prix réel ici.</p><div class="section"><div class="'+(f.length?"good":"warning")+'">'+(f.length?f.length+" scénario(s) compatible(s) selon le modèle":"Aucun scénario ne satisfait simultanément les deux objectifs.")+'</div><p class="muted">Extrapolation historique synthétique et fourchette statistique indicative (non calibrée). Le scénario défavorable n’est pas une perte maximale.</p></div><div class="split">'+list.map(a=>'<section class="section"><div class="row"><span class="tag">'+a.kind+'</span><span class="tag">'+(a.fits&&a.context!=="Défavorable"?"Compatible scénario":"À surveiller")+'</span></div><h3>'+a.name+'</h3><p class="muted">Prix virtuel : '+euro(last(s,a.id))+' · Contexte : '+esc(a.context)+'</p><div class="grid"><div class="tile"><small>Scénario central</small><strong class="'+cls(a.base)+'">'+pct(a.base)+'</strong></div><div class="tile"><small>Défavorable</small><strong class="'+cls(a.down)+'">'+pct(a.down)+'</strong></div><div class="tile"><small>Favorable</small><strong class="'+cls(a.up)+'">'+pct(a.up)+'</strong></div><div class="tile"><small>Volatilité / jour</small><strong>'+a.vol.toFixed(2)+' %</strong></div></div><label for="ctx-'+a.id+'">Effet de contexte simulé</label><select id="ctx-'+a.id+'" data-context="'+a.id+'">'+["Neutre","Favorable","Défavorable"].map(c=>'<option '+(c===a.context?"selected":"")+'>'+c+'</option>').join("")+'</select><label for="amt-'+a.id+'">Montant virtuel (€)</label><input id="amt-'+a.id+'" type="number" min="1" step="1" value="'+Math.max(1,Math.floor(Math.min(s.cash,equity(s)*.1)))+'">'+button("Acheter en simulation","buy",'data-id="'+a.id+'" '+(s.day>=s.days?"disabled":""),'full')+'</section>').join("")+'</div><section class="section"><h3>Données de marché réelles</h3><p class="muted">Source Twelve Data · 6 instruments maximum, clôtures journalières dans leur devise native. Séparées du portefeuille fictif. La couverture dépend de ton abonnement.</p><label for="api">Clé API Twelve Data (session uniquement)</label><input id="api" type="password" autocomplete="off" placeholder="Saisir une clé API">'+button("Analyser les cours réels","live",busy?"disabled":"",'full')+'<p class="muted">'+esc(status)+'</p>'+[...live].sort((a,b)=>(b.error||b.stale?-Infinity:b.m.score)-(a.error||a.stale?-Infinity:a.m.score)).map(x=>'<div class="entry"><div class="row"><strong>'+esc(x.symbol)+'</strong><span class="tag">'+esc(x.date||"Indisponible")+'</span></div>'+(x.error?'<p class="bad">'+esc(x.error)+'</p>':'<p>Clôture : '+esc(x.price)+' '+esc(x.currency)+'</p><p class="muted">Variation sur 20 séances : '+pct(x.m.momentum)+' · Volatilité journalière : '+x.m.vol.toFixed(2)+' %</p><p class="muted">'+(x.stale?'Dernière séance ancienne : aucune interprétation directionnelle.':'Données non confirmées en temps réel. Scénario statistique sur ' + s.days + ' séances, devise native, hors frais et change : central ' + pct(x.m.base) + ', défavorable ' + pct(x.m.down) + '. Ce n’est pas une prévision ni un signal d’achat.')+'</p>')+'</div>').join("")+'</section>';}
+          function wallet(){let value=equity(s),profit=(value/s.capital-1)*100;return '<h2>Portefeuille virtuel</h2>'+summary()+'<section class="section"><h3>Faire évoluer le marché fictif</h3><div class="actions">'+button("+ 1 jour","step",'data-n="1" '+(s.day>=s.days?"disabled":""))+button("+ 7 jours","step",'data-n="7" '+(s.day>=s.days?"disabled":""))+button("Jusqu’à l’échéance","step",'data-n="'+Math.max(0,s.days-s.day)+'" '+(s.day>=s.days?"disabled":""))+'</div><p class="muted">Les scénarios sont générés artificiellement. Frais simulés : 0,20 % à l’achat et à la vente. Pas de levier, vente à découvert ni argent réel.</p><div class="grid"><div class="tile"><small>Perte max. observée</small><strong>'+drawdown(s).toFixed(2)+' %</strong></div><div class="tile"><small>Gain net</small><strong class="'+cls(profit)+'">'+euro(value-s.capital)+'</strong></div></div>'+(s.day>=s.days?'<p class="warning">Échéance atteinte : tu peux clôturer tes positions ou recommencer.</p>':'')+(drawdown(s)>=s.loss?'<p class="warning">Budget de perte dépassé : achats bloqués.</p>':'')+'</section><section class="section"><h3>Positions</h3>'+(Object.keys(s.positions).length?Object.entries(s.positions).map(([id,p])=>{let net=p.qty*last(s,id)*(1-FEE);return '<div class="entry"><div class="row"><strong>'+ASSETS.find(a=>a.id===id).name+'</strong><strong>'+euro(net)+'</strong></div><p class="'+cls(net-p.cost)+'">'+euro(net-p.cost)+' net estimé</p>'+button("Vendre toute la position","sell",'data-id="'+id+'"')+'</div>';}).join(""):'<p class="muted">Aucune position. Tu peux effectuer un achat fictif depuis Marchés.</p>')+'</section><section class="section"><h3>Historique</h3>'+ (s.trades.length?s.trades.map(t=>'<div class="entry"><div class="row"><strong>'+t.side+' · '+esc(t.id)+'</strong><strong>'+euro(t.amount)+'</strong></div><small>Jour '+t.day+' · Frais '+euro(t.fee)+(t.pnl!==undefined?' · Résultat '+euro(t.pnl):'')+'</small></div>').join(""):'<p class="muted">Aucune transaction.</p>')+button("Recommencer la simulation","reset","","danger full")+'</section>';}
+          function watch(){return '<h2>Veille économique</h2><p class="muted">Les flux externes sont consultatifs. Affecte manuellement un contexte favorable ou défavorable aux scénarios fictifs après vérification.</p><div class="split"><section class="section"><h3>Géopolitique & entreprises</h3><label for="topic">Thème d’actualité</label><select id="topic"><option value="geo">Géopolitique, sanctions, commerce</option><option value="ma">Fusions, acquisitions, cessions</option><option value="energy">Énergie et matières premières</option></select>'+button("Actualiser les titres GDELT","news",busy?"disabled":"",'full')+'<p class="muted">GDELT indexe des articles de presse, pas des faits vérifiés. Les sources peuvent être incomplètes ou dupliquées.</p>'+news.map((n,i)=>'<div class="entry"><strong>'+esc(n.title)+'</strong><p class="muted">'+esc(n.domain)+' · '+esc(n.seendate)+'</p>'+button("Consulter la source","article",'data-n="'+i+'"')+'</div>').join("")+'</section><section class="section"><h3>Météo économique</h3><label for="zone">Zone de surveillance</label><select id="zone">'+zones.map((z,i)=>'<option value="'+i+'">'+z[0]+'</option>').join("")+'</select>'+button("Consulter les prévisions","weather",busy?"disabled":"",'full')+'<p class="muted">Données Open-Meteo (usage personnel non commercial), prévisions locales à 7 jours. Elles ne suffisent pas à anticiper les cours.</p>'+(weather?'<h3>'+esc(weather.zone)+'</h3>'+weather.days.map(d=>'<div class="entry row"><span>'+esc(d.date)+'</span><span>'+esc(d.temp)+' °C · '+esc(d.rain)+' mm · '+esc(d.wind)+' km/h</span></div>').join(""):'')+button("Source Open-Meteo","openWeather")+'</section></div><section class="section"><h3>Journal des événements vérifiés</h3><label for="note">Événement, source, impact et actif concerné</label><textarea id="note" rows="3" maxlength="1000" placeholder="Ex. rachat confirmé, source officielle, risque identifié…"></textarea>'+button("Enregistrer la note","note","","full")+s.notes.map(n=>'<div class="entry"><small>'+esc(n.date)+'</small><p>'+esc(n.text)+'</p></div>').join("")+'</section><section class="section"><h3>Architecture des données</h3><p><strong>Twelve Data</strong> — séries de cours, clé et quotas selon offre.</p><p><strong>GDELT</strong> — titres de presse, fiabilité variable.</p><p><strong>Open-Meteo</strong> — prévisions, conditions d’usage.</p><p><strong>SEC EDGAR / relations investisseurs</strong> — annonces officielles de sociétés ; connecteur automatisé prévu, pas encore intégré.</p><p><strong>IA sémantique</strong> — analyse automatique multi-sources prévue via un serveur sécurisé, non intégrée à cette version.</p><p class="muted">Rafraîchissement manuel uniquement. Aucun courtier connecté, aucune surveillance permanente en arrière-plan.</p></section>';}
+          function render(){document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));$("main").innerHTML=({strategy,markets,wallet,watch}[tab])();if(tab==="markets"&&$("api"))$("api").value=apiKey;}
+          function go(t){if($("api"))apiKey=$("api").value;tab=t;render();window.scrollTo(0,0);}
+          async function liveScan(){if(busy)return;apiKey=$("api").value.trim();if(!apiKey){toast("Saisis une clé Twelve Data.");return;}busy=true;status="Chargement des séries…";live=[];render();for(const a of ASSETS.filter(a=>s.markets.includes(a.kind))){try{const res=await request("prices",a.symbol,apiKey);if(!Array.isArray(res.values))throw Error("Symbole indisponible, clé ou quota à vérifier.");const rows=res.values.filter(v=>Number(v.close)>0).sort((a,b)=>a.datetime.localeCompare(b.datetime));const m=metrics(rows.map(v=>Number(v.close)),s.days,s.goal,s.loss);if(!m)throw Error("Historique insuffisant.");const l=rows[rows.length-1];live.push({symbol:a.symbol,date:l.datetime,price:l.close,currency:res.meta?.currency||"devise native",m,stale:!Number.isFinite(Date.parse(l.datetime))||Date.now()-Date.parse(l.datetime)>4*86400000});}catch(e){live.push({symbol:a.symbol,error:e.message});}if(tab==="markets")render();}busy=false;status="Consultation terminée · "+new Date().toLocaleString("fr-FR");if(tab==="markets")render();toast("Consultation des cours terminée.");}
+          async function loadWatch(type,arg){if(busy)return;busy=true;render();try{const res=await request(type,arg);if(type==="news"){news=Array.isArray(res.articles)?res.articles.slice(0,12):[];toast(news.length?"Titres chargés.":"Aucun résultat disponible.");}else{const d=res.daily;if(!d?.time)throw Error("Prévisions indisponibles.");weather={zone:zones[Number(arg)][0],days:d.time.map((date,i)=>({date,temp:d.temperature_2m_max[i],rain:d.precipitation_sum[i],wind:d.wind_speed_10m_max[i]}))};toast("Prévisions chargées.");}}catch(e){toast(e.message);}finally{busy=false;render();}}
+          document.addEventListener("change",e=>{if(e.target.id==="risk")$("loss").value=profiles[e.target.value].loss;if(e.target.dataset.context){s.context[e.target.dataset.context]=e.target.value;save();toast("Effet ajouté aux prochains jours fictifs.");}});
+          document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.tab){go(b.dataset.tab);return;}try{switch(b.dataset.act){
+          case "apply":{const cap=Number($("capital").value),goal=Number($("goal").value),days=Number($("days").value),loss=Number($("loss").value),profile=$("risk").value,markets=[...document.querySelectorAll('[name="market"]:checked')].map(e=>e.value);if(!Number.isFinite(cap)||cap<10||cap>1e7||!Number.isFinite(goal)||goal<.1||goal>100||!Number.isFinite(loss)||loss<.5||loss>30||!markets.length)throw Error("Vérifie les montants, pourcentages et marchés.");if(cap!==s.capital||days!==s.days){if((s.day||s.trades.length)&&!confirm("Effacer la simulation actuelle et recommencer ?"))return;const notes=s.notes;s=fresh(cap,profile,goal,days,loss);s.notes=notes;}else Object.assign(s,{goal,loss,profile});s.markets=markets;save();go("markets");break;}
+          case "buy":buy(s,b.dataset.id,Number($("amt-"+b.dataset.id).value));save();go("wallet");toast("Achat fictif enregistré.");break;
+          case "sell":sell(s,b.dataset.id);save();render();toast("Vente fictive enregistrée.");break;
+          case "step":advance(s,Number(b.dataset.n));save();render();break;
+          case "reset":if(confirm("Supprimer les positions et l’historique virtuels ?")){const notes=s.notes,markets=s.markets;s=fresh(s.capital,s.profile,s.goal,s.days,s.loss);s.notes=notes;s.markets=markets;save();render();}break;
+          case "live":liveScan();break;
+          case "news":loadWatch("news",$("topic").value);break;
+          case "weather":loadWatch("weather",$("zone").value);break;
+          case "article":if(window.Native)Native.open(news[Number(b.dataset.n)]?.url||"");break;
+          case "openWeather":if(window.Native)Native.open("https://open-meteo.com/");break;
+          case "note":{let t=$("note").value.trim();if(!t)throw Error("Écris une note.");s.notes.unshift({date:new Date().toLocaleString("fr-FR"),text:t});save();render();break;}
+          }}catch(e){toast(e.message);}});render();save();
+          MONTRADING_END
+          cat > test.js <<'MONTRADING_END'
+          const assert=require("node:assert/strict");const e=require("./app/src/main/assets/engine");
+          let s=e.fresh(1000,"Modéré",5,30,7);assert.equal(e.equity(s),1000);
+          assert.equal(e.scan(s).length,6);
+          assert.throws(()=>e.buy(s,"ETF",301));assert.throws(()=>e.buy(s,"ETF",-1));
+          e.buy(s,"ETF",10);assert(e.equity(s)<1000);assert.equal(s.cash,990);assert.equal(s.trades.length,1);
+          e.sell(s,"ETF");assert.equal(Object.keys(s.positions).length,0);assert(Math.abs(s.cash-(990+10*(1-.002)**2))<1e-8);
+          e.advance(s,40);assert.equal(s.day,30);assert.equal(s.history.length,31);assert.throws(()=>e.buy(s,"ETF",1));
+          assert.equal(e.metrics([1,2],30,5,7),null);
+          let x=e.fresh();x.history.push(900);assert.equal(e.drawdown(x),10);assert.throws(()=>e.buy(x,"ETF",1));
+          let y=e.fresh();y.markets=["Forex"];assert.equal(e.scan(y).length,1);assert.throws(()=>e.buy(y,"ETF",1));
+          console.log("Tests du moteur réussis");
+          MONTRADING_END
+      - name: Tester le moteur de simulation
+        run: |
+          node --check app/src/main/assets/app.js
+          node test.js
+      - name: Installer SDK
+        run: |
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - name: Restaurer la signature permanente
+        env:
+          MAIL_SIGNING_KEY: ${{ secrets.MAIL_SIGNING_KEY }}
+        run: |
+          set -eu
+          if [ -z "$MAIL_SIGNING_KEY" ]; then
+            echo "Secret MAIL_SIGNING_KEY manquant. Configurer la signature avant de compiler." >&2
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$HOME/.android"
+          printf '%s' "$MAIL_SIGNING_KEY" | base64 --decode > "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
+      - name: Compiler APK
+        run: gradle :app:assembleDebug --no-daemon
+      - name: Verifier signature et identifiant
+        run: |
+          set -eu
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
+          keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1 > expected.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > actual.txt
+          diff -i expected.txt actual.txt
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep "package: name='fr.montradingia' versionCode='2' versionName='1.0.1'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MonTradingIA-V2
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
