@@ -3,9 +3,9 @@
 # Dépôt : reuletl/Reuletl-wanadoo.fr
 # Branche : main
 # Workflow : .github/workflows/nouveau.yml
-# Version cible : 1.0.3 (versionCode 4)
-# Modifications : Compatibilité des noms de devises Twelve Data, diagnostic EUR/USD détaillé et taux BCE de secours via Frankfurter. Aucun ordre réel. Utilise le secret de signature MAIL_SIGNING_KEY déjà prévu par Ma Messagerie.
-name: Mon Trading IA V1.0.3
+# Version cible : 1.0.4 (versionCode 5)
+# Modifications : Catalogues dynamiques, Top 10 selon objectifs et risque, conservation des positions, actualisation automatique avec clé API chiffrée, veille contextuelle. Aucun ordre réel.
+name: Mon Trading IA V1.0.4
 'on':
   push:
     branches: [main]
@@ -47,7 +47,7 @@ jobs:
           android {
            namespace 'fr.montradingia'
            compileSdk 35
-           defaultConfig { applicationId 'fr.montradingia'; minSdk 26; targetSdk 34; versionCode 4; versionName '1.0.3' }
+           defaultConfig { applicationId 'fr.montradingia'; minSdk 26; targetSdk 34; versionCode 5; versionName '1.0.4' }
            signingConfigs { permanent { storeFile file(System.getProperty("user.home") + "/.android/debug.keystore"); storePassword "android"; keyAlias "androiddebugkey"; keyPassword "android" } }
            buildTypes { debug { signingConfig signingConfigs.permanent } }
            compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -83,9 +83,33 @@ jobs:
             });
             web.setWebChromeClient(new WebChromeClient());web.addJavascriptInterface(new Bridge(),"Native");setContentView(web);web.loadUrl(HOME);
            }
+           @Override protected void onResume(){super.onResume();if(web!=null)web.evaluateJavascript("window.onAppResume && window.onAppResume()",null);}
            @Override protected void onDestroy(){worker.shutdownNow();if(web!=null){web.removeJavascriptInterface("Native");web.destroy();web=null;}super.onDestroy();}
            private String enc(String x)throws Exception{return URLEncoder.encode(x,"UTF-8");}
            private String url(String type,String arg,String key)throws Exception{
+            if("catalog".equals(type)){
+             if(!key.matches("[A-Za-z0-9_-]{1,128}"))throw new IllegalArgumentException("Clé invalide.");
+             String group=arg.split("[|]",-1)[0],endpoint;
+             switch(group){
+              case "nasdaq":endpoint="stocks?exchange=NASDAQ";break;
+              case "nyse":endpoint="stocks?exchange=NYSE";break;
+              case "france":endpoint="stocks?country=France";break;
+              case "germany":endpoint="stocks?country=Germany";break;
+              case "netherlands":endpoint="stocks?country=Netherlands";break;
+              case "italy":endpoint="stocks?country=Italy";break;
+              case "etfs":endpoint="etfs?format=JSON";break;
+              case "crypto":endpoint="cryptocurrencies?currency_quote=USD";break;
+              case "forex":endpoint="forex_pairs?currency_quote=USD";break;
+              case "commodities":endpoint="commodities?format=JSON";break;
+              default:throw new IllegalArgumentException("Catalogue inconnu.");
+             }
+             return "https://api.twelvedata.com/"+endpoint+"&apikey="+enc(key);
+            }
+            if("dynamicprice".equals(type)){
+             String[] parts=arg.split("[|]",-1);
+             if(parts.length!=2||!parts[0].matches("[A-Z0-9][A-Z0-9./_-]{0,29}")||parts[1].length()>65||!key.matches("[A-Za-z0-9_-]{1,128}"))throw new IllegalArgumentException("Symbole invalide.");
+             return "https://api.twelvedata.com/time_series?interval=1day&outputsize=81&symbol="+enc(parts[0])+(parts[1].isEmpty()?"":"&exchange="+enc(parts[1]))+"&apikey="+enc(key);
+            }
             if("fxfallback".equals(type)){
              if(!"EUR/USD".equals(arg))throw new IllegalArgumentException("Paire invalide.");
              String start=java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(130).toString();
@@ -112,26 +136,41 @@ jobs:
             }
             throw new IllegalArgumentException("Service inconnu.");
            }
-           private String get(String url)throws Exception{
+           private String get(String url,int limit)throws Exception{
             HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
-            c.setConnectTimeout(12000);c.setReadTimeout(18000);c.setInstanceFollowRedirects(false);c.setRequestProperty("Accept","application/json");c.setRequestProperty("User-Agent","MonTradingIA/1.0.3");
+            c.setConnectTimeout(12000);c.setReadTimeout(18000);c.setInstanceFollowRedirects(false);c.setRequestProperty("Accept","application/json");c.setRequestProperty("User-Agent","MonTradingIA/1.0.4");
             try{
              int code=c.getResponseCode();if(code!=200)throw new IOException("Service externe : HTTP "+code+" (quota, clé ou disponibilité).");
              try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
-              byte[] buf=new byte[4096];int n;while((n=in.read(buf))!=-1){if(out.size()+n>1500000)throw new IOException("Réponse trop volumineuse.");out.write(buf,0,n);}
+              byte[] buf=new byte[4096];int n;while((n=in.read(buf))!=-1){if(out.size()+n>limit)throw new IOException("Réponse trop volumineuse.");out.write(buf,0,n);}
               return new String(out.toByteArray(),StandardCharsets.UTF_8);
              }
             }finally{c.disconnect();}
+           }
+           private String catalogWindow(String raw,String arg)throws Exception{
+            JSONObject src=new JSONObject(raw);org.json.JSONArray all=src.optJSONArray("data");if(all==null)return raw;
+            String[] parts=arg.split("[|]",-1);int offset=parts.length==2?Integer.parseInt(parts[1]):0;
+            int count=all.length();org.json.JSONArray sample=new org.json.JSONArray();
+            if(count>0){for(int i=0;i<Math.min(800,count);i++){JSONObject row=all.optJSONObject((Math.floorMod(offset,count)+i)%count);if(row==null)continue;JSONObject small=new JSONObject();for(String k:new String[]{"symbol","name","currency","exchange","country","type","currency_base","currency_quote","currency_group"})if(row.has(k))small.put(k,row.optString(k));sample.put(small);}}
+            return new JSONObject().put("data",sample).put("total",count).toString();
+           }
+           private javax.crypto.SecretKey apiSecret()throws Exception{
+            java.security.KeyStore store=java.security.KeyStore.getInstance("AndroidKeyStore");store.load(null);
+            if(!store.containsAlias("TradingApiKey")){javax.crypto.KeyGenerator gen=javax.crypto.KeyGenerator.getInstance("AES","AndroidKeyStore");gen.init(new android.security.keystore.KeyGenParameterSpec.Builder("TradingApiKey",android.security.keystore.KeyProperties.PURPOSE_ENCRYPT|android.security.keystore.KeyProperties.PURPOSE_DECRYPT).setBlockModes("GCM").setEncryptionPaddings("NoPadding").build());gen.generateKey();}
+            return (javax.crypto.SecretKey)store.getKey("TradingApiKey",null);
            }
            private void result(String id,boolean ok,String raw){
             runOnUiThread(()->{if(web!=null)web.evaluateJavascript("window.apiResult("+JSONObject.quote(id)+","+ok+","+JSONObject.quote(raw)+");",null);});
            }
            public class Bridge{
+            @JavascriptInterface public boolean rememberApiKey(String key){try{if(!key.matches("[A-Za-z0-9_-]{1,128}"))return false;javax.crypto.Cipher c=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");c.init(javax.crypto.Cipher.ENCRYPT_MODE,apiSecret());String v=android.util.Base64.encodeToString(c.getIV(),2)+":"+android.util.Base64.encodeToString(c.doFinal(key.getBytes(StandardCharsets.UTF_8)),2);return getSharedPreferences("trading",MODE_PRIVATE).edit().putString("apiEncrypted",v).commit();}catch(Exception e){return false;}}
+            @JavascriptInterface public String rememberedApiKey(){try{String[] a=getSharedPreferences("trading",MODE_PRIVATE).getString("apiEncrypted","").split(":");if(a.length!=2)return "";javax.crypto.Cipher c=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");c.init(javax.crypto.Cipher.DECRYPT_MODE,apiSecret(),new javax.crypto.spec.GCMParameterSpec(128,android.util.Base64.decode(a[0],2)));return new String(c.doFinal(android.util.Base64.decode(a[1],2)),StandardCharsets.UTF_8);}catch(Exception e){return "";}}
+            @JavascriptInterface public void forgetApiKey(){getSharedPreferences("trading",MODE_PRIVATE).edit().remove("apiEncrypted").apply();}
             @JavascriptInterface public String load(){return getSharedPreferences("trading",MODE_PRIVATE).getString("state","null");}
             @JavascriptInterface public void save(String raw){if(raw!=null&&raw.length()<2000000)getSharedPreferences("trading",MODE_PRIVATE).edit().putString("state",raw).apply();}
             @JavascriptInterface public void open(String target){runOnUiThread(()->{try{Uri u=Uri.parse(target);if(!"https".equals(u.getScheme())&&!"http".equals(u.getScheme()))return;if(u.getHost()==null)return;startActivity(new Intent(Intent.ACTION_VIEW,u));}catch(Exception e){Toast.makeText(MainActivity.this,"Lien indisponible.",Toast.LENGTH_SHORT).show();}});}
             @JavascriptInterface public void fetch(String id,String type,String arg,String key){
-             worker.execute(()->{try{result(id,true,get(url(type,arg,key)));}catch(IllegalArgumentException e){result(id,false,"Paramètre API invalide.");}catch(IOException e){String m=e.getMessage();result(id,false,m!=null&&m.startsWith("Service externe : HTTP")?m:"Connexion indisponible ou délai dépassé.");}catch(Exception e){result(id,false,"Service indisponible.");}});
+             worker.execute(()->{try{String raw=get(url(type,arg,key),"catalog".equals(type)?16000000:1500000);result(id,true,"catalog".equals(type)?catalogWindow(raw,arg):raw);}catch(IllegalArgumentException e){result(id,false,"Paramètre API invalide.");}catch(IOException e){String m=e.getMessage();result(id,false,m!=null&&m.startsWith("Service externe : HTTP")?m:"Connexion indisponible ou délai dépassé.");}catch(Exception e){result(id,false,"Service indisponible.");}});
             }
            }
           }
@@ -154,10 +193,10 @@ jobs:
           MONTRADING_END
           cat > app/src/main/assets/index.html <<'MONTRADING_END'
           <!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><title>Mon Trading IA</title><link rel="stylesheet" href="style.css"></head><body>
-          <header><div class="brand"><div class="mark">↗</div><div><h1>Mon Trading IA</h1><p>V1.0.3 · Laboratoire de stratégie</p></div></div><span class="pill">SIMULATION</span></header>
+          <header><div class="brand"><div class="mark">↗</div><div><h1>Mon Trading IA</h1><p>V1.0.4 · Laboratoire de stratégie</p></div></div><span class="pill">SIMULATION</span></header>
           <main id="main"></main>
           <nav id="nav" aria-label="Navigation"><button data-tab="strategy"><span>◉</span>Stratégie</button><button data-tab="markets"><span>↗</span>Marchés</button><button data-tab="wallet"><span>▤</span>Portefeuille</button><button data-tab="watch"><span>◎</span>Veille</button></nav>
-          <div id="toast" role="status" aria-live="polite"></div><script src="engine.js"></script><script src="paper-engine.js"></script><script src="paper-ui.js"></script><script src="app.js"></script></body></html>
+          <div id="toast" role="status" aria-live="polite"></div><script src="engine.js"></script><script src="paper-engine.js"></script><script src="discovery.js"></script><script src="discovery-ui.js"></script><script src="paper-ui.js"></script><script src="app.js"></script></body></html>
           MONTRADING_END
           cat > app/src/main/assets/style.css <<'MONTRADING_END'
           :root{color-scheme:dark;--bg:#0b1522;--panel:#142336;--line:#25394e;--text:#eef5ff;--muted:#a9bdd1;--green:#67e7bc;--amber:#ffd29a;font:16px system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);padding-bottom:92px}header{position:sticky;top:0;z-index:2;background:#0b1522f5;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:15px 18px;gap:8px}.brand{display:flex;align-items:center;gap:10px}.mark{background:#1b544a;color:var(--green);font-size:29px;font-weight:800;border-radius:12px;width:43px;height:43px;display:grid;place-items:center}h1{font-size:19px;margin:0}header p{font-size:11px;color:var(--muted);margin:3px 0 0}.pill{font-size:10px;font-weight:800;letter-spacing:.08em;background:#1a3e37;color:var(--green);padding:7px;border-radius:8px}main{max-width:1000px;margin:auto;padding:20px 16px}h2{font-size:26px;margin:0 0 7px;letter-spacing:-.03em}h3{font-size:18px;margin:0 0 12px}p{line-height:1.48;margin:8px 0}.muted,small{color:var(--muted);font-size:13px;line-height:1.5}.section{margin-bottom:16px;padding:17px;border-radius:17px;background:var(--panel);border:1px solid var(--line)}.hero{background:linear-gradient(125deg,#183d42,#142336 75%)}.big{font-size:36px;font-weight:750;letter-spacing:-.04em;margin:5px 0;color:var(--green)}.row{display:flex;justify-content:space-between;align-items:center;gap:10px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px}.tile{background:#0e1c2b;border-radius:12px;padding:12px}.tile strong{display:block;font-size:20px;margin-top:6px}label{display:block;margin:12px 0 6px;font-weight:650;font-size:14px}input,select,textarea,button{font:inherit}input:not([type=checkbox]),select,textarea{width:100%;padding:12px;background:#0a1725;border:1px solid #3c5269;color:var(--text);border-radius:10px;min-height:44px}textarea{resize:vertical}button{border:0;border-radius:11px;padding:12px 14px;background:#67e7bc;color:#09241e;font-weight:750;min-height:44px;cursor:pointer}button.secondary{color:var(--text);background:#263e55}button.danger{background:#512b36;color:#ffd2d4}button:disabled{opacity:.5;cursor:default}.full{width:100%;margin-top:12px}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.warning{border-left:3px solid var(--amber);padding:8px 12px;color:var(--amber);font-size:13px;background:#3a3128;border-radius:6px}.good{color:var(--green)}.bad{color:#ffacb0}.choice{display:flex;gap:8px;align-items:center;margin:8px 0}.choice input{width:20px;height:20px;accent-color:var(--green)}nav{position:fixed;bottom:0;left:0;right:0;z-index:3;display:flex;justify-content:center;background:#101e2e;border-top:1px solid var(--line);padding:8px 5px max(10px,env(safe-area-inset-bottom));gap:4px}nav button{flex:1;max-width:240px;background:transparent;color:var(--muted);font-size:11px;padding:7px 3px}nav button span{display:block;font-size:24px;line-height:1.2}nav button.active{background:#1c3e42;color:var(--green)}#toast{display:none;position:fixed;z-index:4;bottom:90px;left:16px;right:16px;max-width:670px;margin:auto;background:#29455b;padding:13px;border-radius:12px;box-shadow:0 4px 20px #0007}.split{display:grid;gap:12px}details summary{cursor:pointer;color:var(--green);font-weight:bold;padding:8px 0}.entry{border-top:1px solid var(--line);padding:12px 0}.entry:first-child{border-top:0}.tag{display:inline-block;font-size:11px;border:1px solid #3c5269;border-radius:6px;padding:4px 7px;color:var(--muted)}.spark{width:100%;height:100px;display:block;margin:10px 0}.num{text-align:right;font-variant-numeric:tabular-nums}a{color:var(--green)}@media(min-width:650px){.split{grid-template-columns:1fr 1fr}.section{padding:21px}}
@@ -223,8 +262,8 @@ jobs:
           const cls=x=>x>=0?"good":"bad";
           const button=(txt,act,extra="",style="secondary")=>'<button class="'+style+'" data-act="'+act+'" '+extra+'>'+txt+'</button>';
           let s;try{const raw=window.Native?Native.load():localStorage.getItem("trade-v1");s=JSON.parse(raw);if(s?.schema!==1)throw Error();}catch(e){s=fresh();}
-          let paperState=s.paperV1||paperFresh(s.capital,s.profile,s.goal,s.days,s.loss,s.markets),mode=s.tradingMode==="demo"?"demo":"real",paperStatus="Saisis une clé API pour consulter les marchés.";
-          let tab="strategy",live=[],news=[],weather=null,status="",busy=false,seq=0,pending={},toastTimer,apiKey="",marketFilter="Tous";
+          let paperState=discoveryInit(s.paperV1||paperFresh(s.capital,s.profile,s.goal,s.days,s.loss,s.markets)),mode=s.tradingMode==="demo"?"demo":"real",paperStatus="Saisis une clé API pour consulter les marchés.";
+          let tab="strategy",live=[],news=[],weather=null,status="",busy=false,seq=0,pending={},toastTimer,apiKey=(paperState.autoRefresh&&window.Native?.rememberedApiKey?.())||"",marketFilter="Tous";
           const zones=[["Europe du Nord",51.92,4.48],["Midwest agricole américain",41.88,-87.63],["Golfe du Mexique",29.76,-95.37],["Asie industrielle",31.23,121.47]];
           function save(){try{s.paperV1=paperState;s.tradingMode=mode;const raw=JSON.stringify(s);window.Native?Native.save(raw):localStorage.setItem("trade-v1",raw);}catch(e){toast("Sauvegarde impossible.");}}
           function toast(t){$("toast").textContent=t;$("toast").style.display="block";clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").style.display="none",4500);}
@@ -240,15 +279,17 @@ jobs:
           function go(t){if($("api"))apiKey=$("api").value;tab=t;render();window.scrollTo(0,0);}
           async function liveScan(){if(busy)return;apiKey=$("api").value.trim();if(!apiKey){toast("Saisis une clé Twelve Data.");return;}busy=true;status="Chargement des séries…";live=[];render();for(const a of ASSETS.filter(a=>s.markets.includes(a.kind))){try{const res=await request("prices",a.symbol,apiKey);if(!Array.isArray(res.values))throw Error("Symbole indisponible, clé ou quota à vérifier.");const rows=res.values.filter(v=>Number(v.close)>0).sort((a,b)=>a.datetime.localeCompare(b.datetime));const m=metrics(rows.map(v=>Number(v.close)),s.days,s.goal,s.loss);if(!m)throw Error("Historique insuffisant.");const l=rows[rows.length-1];live.push({symbol:a.symbol,date:l.datetime,price:l.close,currency:res.meta?.currency||"devise native",m,stale:!Number.isFinite(Date.parse(l.datetime))||Date.now()-Date.parse(l.datetime)>4*86400000});}catch(e){live.push({symbol:a.symbol,error:e.message});}if(tab==="markets")render();}busy=false;status="Consultation terminée · "+new Date().toLocaleString("fr-FR");if(tab==="markets")render();toast("Consultation des cours terminée.");}
           async function loadWatch(type,arg){if(busy)return;busy=true;render();try{const res=await request(type,arg);if(type==="news"){news=Array.isArray(res.articles)?res.articles.slice(0,12):[];toast(news.length?"Titres chargés.":"Aucun résultat disponible.");}else{const d=res.daily;if(!d?.time)throw Error("Prévisions indisponibles.");weather={zone:zones[Number(arg)][0],days:d.time.map((date,i)=>({date,temp:d.temperature_2m_max[i],rain:d.precipitation_sum[i],wind:d.wind_speed_10m_max[i]}))};toast("Prévisions chargées.");}}catch(e){toast(e.message);}finally{busy=false;render();}}
-          document.addEventListener("change",e=>{if(e.target.id==="risk")$("loss").value=profiles[e.target.value].loss;if(e.target.id==="prisk")$("ploss").value=profiles[e.target.value].loss;if(e.target.dataset.context){s.context[e.target.dataset.context]=e.target.value;save();toast("Effet ajouté aux prochains jours fictifs.");}});
+          document.addEventListener("change",e=>{if(e.target.id==="risk")$("loss").value=profiles[e.target.value].loss;if(e.target.id==="prisk")$("ploss").value=profiles[e.target.value].loss;if(e.target.id==="autoKey")paperSetKey();if(e.target.dataset.realcontext){discoveryInit(paperState);paperState.contexts[e.target.dataset.realcontext]={impact:e.target.value,time:Date.now()};save();render();}if(e.target.dataset.context){s.context[e.target.dataset.context]=e.target.value;save();toast("Effet ajouté aux prochains jours fictifs.");}});
           document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.tab){go(b.dataset.tab);return;}try{switch(b.dataset.act){
           case "mode":if(busy)throw Error("Actualisation en cours.");mode=b.dataset.mode==="demo"?"demo":"real";save();go("strategy");break;
           case "paperApply":if(busy)throw Error("Actualisation en cours.");paperApply();break;
           case "paperRefresh":paperRefresh();break;
+          case "discover":discoverMarkets();break;
+          case "stopScan":scanCancelled=true;toast("Arrêt demandé.");break;
           case "paperGo":go("markets");break;
           case "paperBuy":if(busy)throw Error("Actualisation en cours.");paperBuy(paperState,b.dataset.id,Number($("pamt-"+b.dataset.id).value),metrics,profiles);save();go("wallet");toast("Achat virtuel au cours disponible enregistré.");break;
           case "paperSell":if(busy)throw Error("Actualisation en cours.");paperSell(paperState,b.dataset.id);save();render();toast("Vente virtuelle enregistrée.");break;
-          case "paperReset":if(busy)throw Error("Actualisation en cours.");if(confirm("Réinitialiser seulement le portefeuille utilisant les cours réels ?")){const p=paperState;paperState=paperFresh(p.capital,p.profile,p.goal,p.days,p.loss,p.markets);paperStatus="Portefeuille réinitialisé ; actualise les cours.";save();render();}break;
+          case "paperReset":if(busy)throw Error("Actualisation en cours.");if(confirm("Réinitialiser seulement le portefeuille utilisant les cours réels ?")){const p=paperState;paperState=paperFresh(p.capital,p.profile,p.goal,p.days,p.loss,p.markets);paperState.autoRefresh=p.autoRefresh;paperStatus="Portefeuille réinitialisé ; actualise les cours.";save();render();}break;
           case "twelveLink":if(window.Native)Native.open("https://twelvedata.com/");break;
           case "apply":{const cap=Number($("capital").value),goal=Number($("goal").value),days=Number($("days").value),loss=Number($("loss").value),profile=$("risk").value,markets=[...document.querySelectorAll('[name="market"]:checked')].map(e=>e.value);if(!Number.isFinite(cap)||cap<10||cap>1e7||!Number.isFinite(goal)||goal<.1||goal>100||!Number.isFinite(loss)||loss<.5||loss>30||!markets.length)throw Error("Vérifie les montants, pourcentages et marchés.");if(cap!==s.capital||days!==s.days){if((s.day||s.trades.length)&&!confirm("Effacer la simulation actuelle et recommencer ?"))return;const notes=s.notes;s=fresh(cap,profile,goal,days,loss);s.notes=notes;}else Object.assign(s,{goal,loss,profile});s.markets=markets;save();go("markets");break;}
           case "buy":buy(s,b.dataset.id,Number($("amt-"+b.dataset.id).value));save();go("wallet");toast("Achat fictif enregistré.");break;
@@ -261,7 +302,7 @@ jobs:
           case "article":if(window.Native)Native.open(news[Number(b.dataset.n)]?.url||"");break;
           case "openWeather":if(window.Native)Native.open("https://open-meteo.com/");break;
           case "note":{let t=$("note").value.trim();if(!t)throw Error("Écris une note.");s.notes.unshift({date:new Date().toLocaleString("fr-FR"),text:t});save();render();break;}
-          }}catch(e){toast(e.message);}});render();save();
+          }}catch(e){toast(e.message);}});render();save();setTimeout(()=>window.onAppResume?.(),500);
           MONTRADING_END
           cat > app/src/main/assets/paper-engine.js <<'MONTRADING_END'
           "use strict";
@@ -289,19 +330,20 @@ jobs:
            if(n>=500)return "Service Twelve Data indisponible ("+n+").";
            return "Réponse Twelve Data sans série exploitable.";
           }
-          function paperRows(res,symbol){
+          function paperRows(res,symbol,expected="USD",exchange=""){
            if(!res||!Array.isArray(res.values)||res.status==="error")throw Error(paperProviderError(res));
            const m=res.meta||{}, actual=String(m.symbol||"").toUpperCase();
            if(actual!==symbol)throw Error("Symbole source non confirmé.");
+           if(exchange&&String(m.exchange||"").toUpperCase()!==exchange.toUpperCase()&&String(m.mic_code||"").toUpperCase()!==exchange.toUpperCase())throw Error("Place boursière non confirmée.");
            const quote=paperCurrency(m.currency_quote||m.currency);
            // A confirmed pair explicitly names its quote currency even if metadata is absent.
            const pair=symbol.split("/");
-           if((quote&&quote!=="USD")||(!quote&&!(pair.length===2&&pair[1]==="USD")))throw Error("Devise de cotation non confirmée (USD attendu).");
+           if((quote&&quote!==expected)||(!quote&&!(pair.length===2&&pair[1]===expected)))throw Error("Devise de cotation non confirmée ("+expected+" attendu).");
            if(symbol==="EUR/USD"&&m.currency_base&&paperCurrency(m.currency_base)!=="EUR")throw Error("Paire de change non confirmée.");
            const today=Date.now(), rows=new Map();
            for(const x of res.values){
             const date=String(x.datetime||"").slice(0,10),time=Date.parse(date+"T00:00:00Z"),close=Number(x.close);
-            if(/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(time)&&time<=today&&Number.isFinite(close)&&close>0)rows.set(date,{date,close,time});
+            if(/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(time)&&time<=today&&Number.isFinite(close)&&close>0)rows.set(date,{date,close,time,volume:Number.isFinite(Number(x.volume))&&Number(x.volume)>0?Number(x.volume):null});
            }
            const result=[...rows.values()].sort((a,b)=>a.time-b.time);
            if(!result.length)throw Error("Aucun cours valide.");
@@ -312,15 +354,17 @@ jobs:
            const values=res.filter(r=>r.base==="EUR"&&r.quote==="USD").map(r=>({datetime:r.date,close:r.rate}));
            return paperRows({meta:{symbol:"EUR/USD",currency_base:"EUR",currency_quote:"USD"},values},"EUR/USD");
           }
+          function paperTurnover(rows,rate){const values=rows.slice(-20).filter(r=>r.volume>0).map(r=>r.volume*r.close/rate).sort((a,b)=>a-b);return values.length>=10?values[Math.floor(values.length/2)]:null;}
           function paperMark(asset,rows,fx,now=Date.now(),fxSource="Twelve Data"){
            const latest=rows[rows.length-1], rate=fx[fx.length-1];
+           if(asset.currency==="EUR"){if(!latest||now-latest.time>PAPER_MAX_AGE)throw Error("Cours trop ancien.");return {price:latest.close,native:latest.close,date:latest.date,fxDate:latest.date,rate:1,values:rows.map(r=>r.close),updatedAt:now,turnover:paperTurnover(rows,1),fxSource:"Aucune conversion",source:"Twelve Data",currency:"EUR"};}
            if(!latest||!rate||now-latest.time>PAPER_MAX_AGE||now-rate.time>PAPER_MAX_AGE)throw Error("Cours ou taux de change trop ancien.");
            const price=asset.id==="FX"?1/rate.close:latest.close/rate.close;
            if(!Number.isFinite(price)||price<=0)throw Error("Conversion impossible.");
            let values=[];
            if(asset.id==="FX")values=fx.map(r=>1/r.close);
            else for(const row of rows){let r;for(const f of fx){if(f.time<=row.time)r=f;else break;}if(r&&row.time-r.time<=PAPER_MAX_AGE)values.push(row.close/r.close);}
-           return {price,native:asset.id==="FX"?rate.close:latest.close,date:latest.date,fxDate:rate.date,rate:rate.close,values,updatedAt:now,fxSource,source:asset.id==="FX"?fxSource:"Twelve Data"};
+           return {price,native:asset.id==="FX"?rate.close:latest.close,date:latest.date,fxDate:rate.date,rate:rate.close,values,updatedAt:now,turnover:paperTurnover(rows,rate.close),currency:"USD",fxSource,source:asset.id==="FX"?fxSource:"Twelve Data"};
           }
           function paperUsable(p,id,now=Date.now()){
            const m=p.marks[id];return !!m&&!p.errors[id]&&now-m.updatedAt<=PAPER_REFRESH_AGE&&now-Date.parse(m.date+"T00:00:00Z")<=PAPER_MAX_AGE&&now-Date.parse(m.fxDate+"T00:00:00Z")<=PAPER_MAX_AGE;
@@ -331,8 +375,9 @@ jobs:
           }
           function paperDrawdown(p){let peak=p.history[0].value,max=0;for(const h of p.history){peak=Math.max(peak,h.value);max=Math.max(max,(peak-h.value)/peak*100);}return Math.max(p.maxDrawdown||0,max,(p.peak-paperEquity(p))/p.peak*100);}
           function paperElapsed(p,now=Date.now()){return Math.max(0,Math.floor((now-p.start)/86400000));}
+          function paperAllAssets(p){return [...PAPER_ASSETS,...Object.values(p.dynamicAssets||{})];}
           function paperBuy(p,id,amount,metricsFn,profilesMap,now=Date.now()){
-           const asset=PAPER_ASSETS.find(a=>a.id===id);
+           const asset=paperAllAssets(p).find(a=>a.id===id);
            if(!asset||!p.markets.includes(asset.kind))throw Error("Marché non autorisé.");
            if(!paperUsable(p,id,now)||Object.keys(p.positions).some(k=>!paperUsable(p,k,now)))throw Error("Actualise les cours et les positions avant tout nouvel achat.");
            if(!Number.isFinite(amount)||amount<=0||amount>p.cash)throw Error("Montant invalide ou espèces insuffisantes.");
@@ -357,39 +402,38 @@ jobs:
            const m=p.marks[id],gross=pos.qty*m.price,net=gross*(1-PAPER_FEE);p.cash+=net;delete p.positions[id];
            p.trades.unshift({id,side:"Vente",time:now,price:m.price,date:m.date,fxDate:m.fxDate,source:m.source||"Twelve Data",fxSource:m.fxSource||"Twelve Data",quantity:pos.qty,amount:net,fee:gross*PAPER_FEE,pnl:net-pos.cost});paperRecord(p,now);
           }
-          if(typeof module!=="undefined")module.exports={PAPER_ASSETS,paperFresh,paperRows,paperFxRows,paperMark,paperUsable,paperEquity,paperRecord,paperDrawdown,paperElapsed,paperBuy,paperSell};
+          if(typeof module!=="undefined")module.exports={PAPER_ASSETS,paperAllAssets,paperCurrency,paperProviderError,paperFresh,paperRows,paperFxRows,paperMark,paperUsable,paperEquity,paperRecord,paperDrawdown,paperElapsed,paperBuy,paperSell};
           MONTRADING_END
           cat > app/src/main/assets/paper-ui.js <<'MONTRADING_END'
           "use strict";
           function paperModeSwitch(){return '<div class="section"><h3>Type de simulation</h3><div class="actions">'+button("Cours réels · argent virtuel","mode",'data-mode="real"',mode==="real"?"":"secondary")+button("Scénarios fictifs","mode",'data-mode="demo"',mode==="demo"?"":"secondary")+'</div><p class="muted">Les deux portefeuilles sont indépendants. Aucun ordre réel.</p></div>';}
           function paperSummary(){const p=paperState,e=paperEquity(p),change=(e/p.capital-1)*100,held=Object.keys(p.positions),stale=held.some(k=>!paperUsable(p,k));return '<div class="section hero"><div class="muted">Valeur virtuelle nette'+(stale?" · estimation sur derniers cours connus":"")+'</div><div class="big">'+euro(e)+'</div><div class="row"><strong class="'+cls(change)+'">'+pct(change)+'</strong><span class="tag">Jour '+paperElapsed(p)+' / '+p.days+'</span></div>'+chart(p.history.map(h=>h.value))+'<div class="grid"><div class="tile"><small>Espèces</small><strong>'+euro(p.cash)+'</strong></div><div class="tile"><small>Objectif</small><strong>'+euro(p.capital*(1+p.goal/100))+'</strong></div></div>'+(stale?'<p class="warning">Des positions utilisent des cours non actualisés. La valeur et la performance ne sont pas garanties à cet instant.</p>':'')+'</div>';}
           function paperStrategy(){const p=paperState;return '<h2>Ta stratégie</h2>'+paperModeSwitch()+paperSummary()+'<div class="split"><section class="section"><h3>Paramètres · cours réels</h3><label for="pcapital">Capital virtuel (€)</label><input id="pcapital" type="number" min="10" max="10000000" value="'+p.capital+'"><label for="prisk">Profil de risque</label><select id="prisk">'+Object.keys(profiles).map(x=>'<option '+(x===p.profile?"selected":"")+'>'+x+'</option>').join("")+'</select><label for="ploss">Perte maximale souhaitée (%)</label><input id="ploss" type="number" min=".5" max="30" step=".5" value="'+p.loss+'"><label for="pgoal">Objectif de gain (%)</label><input id="pgoal" type="number" min=".1" max="100" step=".1" value="'+p.goal+'"><label for="pdays">Horizon calendaire</label><select id="pdays">'+[1,7,30,90,180,365].map(d=>'<option value="'+d+'" '+(d===p.days?"selected":"")+'>'+d+' jours</option>').join("")+'</select><p class="muted">L’objectif de gain n’est pas garanti. Le seuil de perte bloque uniquement les nouveaux achats.</p></section><section class="section"><h3>Marchés autorisés</h3>'+["Actions","ETF","Crypto","Matières premières","Forex"].map(m=>'<label class="choice"><input type="checkbox" name="pmarket" value="'+esc(m)+'" '+(p.markets.includes(m)?"checked":"")+'>'+esc(m)+'</label>').join("")+button("Appliquer","paperApply","","full")+'<p class="muted">Capital et durée ne sont modifiables qu’en recommençant la simulation si des opérations ont été effectuées.</p></section></div>';}
-          function paperConnect(){return '<section class="section"><h3>Connexion aux marchés</h3><p class="muted">Twelve Data · dernières barres journalières disponibles (éventuellement différées ou en cours), pas de cotation intraday garantie. Conversion EUR/USD réelle, avec secours BCE via Frankfurter.</p><label for="api">Clé API Twelve Data (session uniquement)</label><input id="api" type="password" autocomplete="off" placeholder="Saisis ta clé">'+button(busy?"Actualisation en cours…":"Actualiser tous les cours","paperRefresh",busy?"disabled":"",'full')+button("Créer une clé API","twelveLink","","secondary full")+'<p class="muted">'+esc(paperStatus)+'</p><p class="muted">Offre gratuite : jusqu’à 8 crédits/min et 800/jour pour usage personnel selon les conditions du fournisseur. Certains actifs (notamment matières premières) peuvent être indisponibles. Aucun prix fictif de remplacement.</p></section>';}
-          function paperMarkets(){const p=paperState,remaining=Math.max(1,p.days-paperElapsed(p));const list=PAPER_ASSETS.filter(a=>p.markets.includes(a.kind)||p.positions[a.id]).map(a=>{let m=p.marks[a.id],stat=m?metrics(m.values,remaining,p.goal,p.loss):null;return {...a,m,stat,ready:paperUsable(p,a.id)};}).sort((a,b)=>(b.ready&&b.stat?b.stat.score:-Infinity)-(a.ready&&a.stat?a.stat.score:-Infinity));return '<h2>Marchés · cours réels</h2>'+paperConnect()+'<p class="muted">Instrument, cours source et conversion en euros. Les scénarios sont des extrapolations historiques non calibrées, pas des prévisions. Durée de scénario exprimée en séances, différente des jours calendaires de la stratégie.</p><div class="split">'+list.map(a=>'<section class="section"><div class="row"><span class="tag">'+esc(a.kind)+'</span><span class="tag">'+(a.ready?"Actualisé":a.m?"Ancien / indisponible":"Sans cours")+'</span></div><h3>'+esc(a.name)+' · '+esc(a.symbol)+'</h3>'+(a.m?'<div class="big">'+euro(a.m.price)+'</div><p class="muted">Par '+esc(a.unit)+' · '+(a.id==="FX"?"EUR/USD : "+a.m.native.toFixed(5):"Source : "+a.m.native.toLocaleString("fr-FR")+" USD")+' · Barre du '+esc(a.m.date)+' · EUR/USD du '+esc(a.m.fxDate)+' · Source cours : '+esc(a.m.source||"Twelve Data")+' · Change : '+esc(a.m.fxSource||"Twelve Data")+'</p>':'<p class="muted">Aucune donnée de marché valide.</p>')+(p.errors[a.id]?'<p class="warning">'+esc(p.errors[a.id])+'</p>':'')+(a.stat&&a.ready?'<div class="grid"><div class="tile"><small>Scénario central</small><strong class="'+cls(a.stat.base)+'">'+pct(a.stat.base)+'</strong></div><div class="tile"><small>Défavorable</small><strong class="'+cls(a.stat.down)+'">'+pct(a.stat.down)+'</strong></div><div class="tile"><small>Volatilité / séance</small><strong>'+a.stat.vol.toFixed(2)+' %</strong></div><div class="tile"><small>Objectif / risque</small><strong>'+ (a.stat.fits?"Compatible scénario":"Non compatible")+'</strong></div></div>':'')+'<label for="pamt-'+a.id+'">Montant fictif (€)</label><input id="pamt-'+a.id+'" type="number" min="1" value="'+Math.max(1,Math.floor(Math.min(p.cash,paperEquity(p)*.1)))+'">'+button("Acheter virtuellement","paperBuy",'data-id="'+a.id+'" '+(!a.ready||!a.stat||!p.markets.includes(a.kind)||paperElapsed(p)>=p.days||busy?"disabled":""),'full')+'</section>').join("")+'</div><p class="muted">Le prix de transaction virtuel est le dernier prix disponible converti en EUR. Les frais réels, spreads, délais, dividendes, splits et contrats à terme ne sont pas reproduits intégralement.</p>';}
-          function paperWallet(){const p=paperState;return '<h2>Portefeuille · cours réels</h2>'+paperSummary()+'<section class="section"><h3>Performance</h3><div class="grid"><div class="tile"><small>Perte max. observée</small><strong>'+paperDrawdown(p).toFixed(2)+' %</strong></div><div class="tile"><small>Gain net estimé</small><strong class="'+cls(paperEquity(p)-p.capital)+'">'+euro(paperEquity(p)-p.capital)+'</strong></div></div><p class="muted">Frais de simulation : 0,20 % à l’achat et à la vente. Les marchés évoluent selon leurs vraies cotations ; aucun bouton d’avance fictive ici.</p>'+button("Actualiser les cours","paperGo","","full")+'</section><section class="section"><h3>Positions</h3>'+(Object.keys(p.positions).length?Object.entries(p.positions).map(([id,pos])=>{let m=p.marks[id],net=pos.qty*m.price*(1-PAPER_FEE),asset=PAPER_ASSETS.find(a=>a.id===id);return '<div class="entry"><div class="row"><strong>'+esc(asset.name)+'</strong><strong>'+euro(net)+'</strong></div><p class="'+cls(net-pos.cost)+'">'+euro(net-pos.cost)+' net estimé</p><p class="muted">'+pos.qty.toLocaleString("fr-FR",{maximumFractionDigits:8})+' '+esc(asset.unit)+' · Barre du '+esc(m.date)+(paperUsable(p,id)?"":" · cours non actualisé")+'</p>'+button("Vendre toute la position","paperSell",'data-id="'+id+'" '+(!paperUsable(p,id)||busy?"disabled":""))+'</div>';}).join(""):'<p class="muted">Aucune position. Charge les cours dans Marchés avant le premier achat.</p>')+'</section><section class="section"><h3>Historique</h3>'+(p.trades.length?p.trades.map(t=>'<div class="entry"><div class="row"><strong>'+esc(t.side)+' · '+esc(PAPER_ASSETS.find(a=>a.id===t.id).name)+'</strong><strong>'+euro(t.amount)+'</strong></div><small>'+new Date(t.time).toLocaleString("fr-FR")+' · cours '+euro(t.price)+' du '+esc(t.date)+' · frais '+euro(t.fee)+(t.pnl!==undefined?" · Résultat "+euro(t.pnl):"")+'</small></div>').join(""):'<p class="muted">Aucune transaction.</p>')+button("Recommencer ce portefeuille","paperReset","","danger full")+'</section>';}
-          async function paperRefresh(){
-           if(busy)return;apiKey=$("api").value.trim();if(!apiKey){toast("Saisis une clé Twelve Data.");return;}
-           const p=paperState,now=Date.now();if(now-p.lastAttempt<60000){toast("Attends une minute entre deux actualisations pour respecter les quotas API.");return;}
-           busy=true;p.lastAttempt=now;paperStatus="Chargement du taux EUR/USD…";save();render();
-           const targets=PAPER_ASSETS.filter(a=>p.markets.includes(a.kind)||p.positions[a.id]);let fx,fxSource="Twelve Data",fxNotice="";
-           try{fx=paperRows(await request("prices","EUR/USD",apiKey),"EUR/USD");if(Date.now()-fx[fx.length-1].time>PAPER_MAX_AGE)throw Error("Taux EUR/USD trop ancien.");}
-           catch(e){
-            fxNotice="Twelve Data : "+e.message;paperStatus=fxNotice+" — Essai du taux BCE…";if(tab==="markets"&&mode==="real")render();
-            try{fx=paperFxRows(await request("fxfallback","EUR/USD",""));if(Date.now()-fx[fx.length-1].time>PAPER_MAX_AGE)throw Error("Dernier taux BCE trop ancien.");fxSource="BCE via Frankfurter";}
-            catch(f){const detail=fxNotice+" · BCE : "+f.message;for(const a of targets)p.errors[a.id]=detail;paperStatus=detail;busy=false;save();render();toast("Taux EUR/USD indisponible. Détails affichés.");return;}
-           }
-           let count=0;
-           for(const a of targets){try{
-            const rows=a.id==="FX"?fx:paperRows(await request("prices",a.symbol,apiKey),a.symbol);
-            p.marks[a.id]=paperMark(a,rows,fx,Date.now(),fxSource);delete p.errors[a.id];count++;
-           }catch(e){p.errors[a.id]=e.message;}paperStatus="Cours chargés : "+count+" / "+targets.length+" · Change : "+fxSource+(fxNotice?" · "+fxNotice:"");if(tab==="markets"&&mode==="real")render();}
-           const held=Object.keys(p.positions);if(held.length&&held.every(k=>paperUsable(p,k)))paperRecord(p);
-           busy=false;paperStatus="Actualisation : "+new Date().toLocaleString("fr-FR")+" · "+count+"/"+targets.length+" disponibles · Change : "+fxSource+(fxNotice?" · "+fxNotice:"");save();render();toast(paperStatus);
+          function paperConnect(){return '<section class="section"><h3>Connexion aux marchés</h3><p class="muted">Twelve Data · dernières barres journalières disponibles (éventuellement différées ou en cours), pas de cotation intraday garantie. Conversion EUR/USD réelle, avec secours BCE via Frankfurter.</p><label for="api">Clé API Twelve Data</label><input id="api" type="password" autocomplete="off" placeholder="Saisis ta clé"><label class="choice"><input id="autoKey" type="checkbox" '+(paperState.autoRefresh?"checked":"")+'>Mémoriser la clé (chiffrée) et actualiser à l’ouverture</label>'+button(busy?"Actualisation en cours…":"Actualiser positions et classement","paperRefresh",busy?"disabled":"",'full')+button("Créer une clé API","twelveLink","","secondary full")+'<p class="muted">'+esc(paperStatus)+'</p><p class="muted">Offre gratuite : jusqu’à 8 crédits/min et 800/jour pour usage personnel selon les conditions du fournisseur. Certains actifs (notamment matières premières) peuvent être indisponibles. Aucun prix fictif de remplacement.</p></section>';}
+          function paperMarkets(){const p=paperState,remaining=Math.max(1,p.days-paperElapsed(p));discoveryInit(p);const ranked=discoveryRank(p,metrics);const searched=p.scanInfo?.tried!==undefined;const list=searched?ranked:PAPER_ASSETS.filter(a=>p.markets.includes(a.kind)||p.positions[a.id]).map(a=>{let m=p.marks[a.id],stat=m?metrics(m.values,remaining,p.goal,p.loss):null;return {...a,m,stat,ready:paperUsable(p,a.id)};}).sort((a,b)=>(b.ready&&b.stat?b.stat.score:-Infinity)-(a.ready&&a.stat?a.stat.score:-Infinity));return '<h2>Marchés · cours réels</h2>'+paperConnect()+discoveryPanel(p)+(searched?'<h3>Top '+ranked.length+' · candidats analysés</h3>':'<h3>Instruments de départ</h3>')+'<p class="muted">Instrument, cours source et conversion en euros. Les scénarios sont des extrapolations historiques non calibrées, pas des prévisions. Le Top 10 tient compte des frais virtuels. Durée de scénario exprimée en séances, différente des jours calendaires de la stratégie.</p><div class="split">'+list.map((a,i)=>'<section class="section"><div class="row"><span class="tag">'+esc(a.kind)+'</span><span class="tag">'+(a.ready?"Actualisé":a.m?"Ancien / indisponible":"Sans cours")+'</span></div><h3>'+(searched?(i+1)+'. ':'')+esc(a.name)+' · '+esc(a.symbol)+(a.exchange?' · '+esc(a.exchange):'')+'</h3>'+(a.m?'<div class="big">'+euro(a.m.price)+'</div><p class="muted">Par '+esc(a.unit)+' · '+(a.id==="FX"?"EUR/USD : "+a.m.native.toFixed(5):"Source : "+a.m.native.toLocaleString("fr-FR")+" "+(a.m.currency||"USD"))+' · Barre du '+esc(a.m.date)+' · EUR/USD du '+esc(a.m.fxDate)+' · Source cours : '+esc(a.m.source||"Twelve Data")+' · Change : '+esc(a.m.fxSource||"Twelve Data")+'</p>':'<p class="muted">Aucune donnée de marché valide.</p>')+(p.errors[a.id]?'<p class="warning">'+esc(p.errors[a.id])+'</p>':'')+(a.stat&&a.ready?'<div class="grid"><div class="tile"><small>Scénario central</small><strong class="'+cls(a.stat.base)+'">'+pct(a.stat.base)+'</strong></div><div class="tile"><small>Défavorable</small><strong class="'+cls(a.stat.down)+'">'+pct(a.stat.down)+'</strong></div><div class="tile"><small>Volatilité / séance</small><strong>'+a.stat.vol.toFixed(2)+' %</strong></div><div class="tile"><small>Objectif / risque</small><strong>'+ ((searched?a.compatible:a.stat.fits)?"Compatible scénario":"À surveiller")+'</strong></div></div>':'')+((searched&&(a.kind==="Actions"||a.kind==="ETF"))?'<p class="muted">Volume échangé médian estimé : '+(a.m?.turnover?euro(a.m.turnover)+'/séance':'non vérifié')+' · '+(a.liquid?'seuil indicatif atteint':'liquidité à vérifier')+'</p>':'')+discoveryContextCard(a,p)+'<label for="pamt-'+a.id+'">Montant fictif (€)</label><input id="pamt-'+a.id+'" type="number" min="1" value="'+Math.max(1,Math.floor(Math.min(p.cash,paperEquity(p)*.1)))+'">'+button("Acheter virtuellement","paperBuy",'data-id="'+a.id+'" '+(!a.ready||!a.stat||!p.markets.includes(a.kind)||paperElapsed(p)>=p.days||busy?"disabled":""),'full')+'</section>').join("")+'</div><p class="muted">Le prix de transaction virtuel est le dernier prix disponible converti en EUR. Les frais réels, spreads, délais, dividendes, splits et contrats à terme ne sont pas reproduits intégralement.</p>';}
+          function paperWallet(){const p=paperState;return '<h2>Portefeuille · cours réels</h2>'+paperSummary()+'<section class="section"><h3>Performance</h3><div class="grid"><div class="tile"><small>Perte max. observée</small><strong>'+paperDrawdown(p).toFixed(2)+' %</strong></div><div class="tile"><small>Gain net estimé</small><strong class="'+cls(paperEquity(p)-p.capital)+'">'+euro(paperEquity(p)-p.capital)+'</strong></div></div><p class="muted">Frais de simulation : 0,20 % à l’achat et à la vente. Les marchés évoluent selon leurs vraies cotations ; aucun bouton d’avance fictive ici.</p>'+button("Actualiser les cours","paperGo","","full")+'</section><section class="section"><h3>Positions</h3>'+(Object.keys(p.positions).length?Object.entries(p.positions).map(([id,pos])=>{let m=p.marks[id],net=pos.qty*m.price*(1-PAPER_FEE),asset=paperAllAssets(p).find(a=>a.id===id);return '<div class="entry"><div class="row"><strong>'+esc(asset.name)+'</strong><strong>'+euro(net)+'</strong></div><p class="'+cls(net-pos.cost)+'">'+euro(net-pos.cost)+' net estimé</p><p class="muted">'+pos.qty.toLocaleString("fr-FR",{maximumFractionDigits:8})+' '+esc(asset.unit)+' · Barre du '+esc(m.date)+(paperUsable(p,id)?"":" · cours non actualisé")+'</p>'+button("Vendre toute la position","paperSell",'data-id="'+id+'" '+(!paperUsable(p,id)||busy?"disabled":""))+'</div>';}).join(""):'<p class="muted">Aucune position. Charge les cours dans Marchés avant le premier achat.</p>')+'</section><section class="section"><h3>Historique</h3>'+(p.trades.length?p.trades.map(t=>'<div class="entry"><div class="row"><strong>'+esc(t.side)+' · '+esc((paperAllAssets(p).find(a=>a.id===t.id)?.name||t.id))+'</strong><strong>'+euro(t.amount)+'</strong></div><small>'+new Date(t.time).toLocaleString("fr-FR")+' · cours '+euro(t.price)+' du '+esc(t.date)+' · frais '+euro(t.fee)+(t.pnl!==undefined?" · Résultat "+euro(t.pnl):"")+'</small></div>').join(""):'<p class="muted">Aucune transaction.</p>')+button("Recommencer ce portefeuille","paperReset","","danger full")+'</section>';}
+          async function paperRefresh(auto=false){
+           if(busy)return;if(!auto)paperSetKey();if(!apiKey){if(!auto)toast("Saisis une clé Twelve Data.");return;}
+           const p=discoveryInit(paperState),now=Date.now();
+           if(auto&&now-(p.lastAuto||0)<15*60000)return;
+           if(auto)p.lastAuto=now;
+           busy=true;p.lastAttempt=now;paperStatus=auto?"Actualisation automatique des cours…":"Actualisation des positions et du classement…";save();render();if(auto)toast(paperStatus);
+           const rank=discoveryRank(p,metrics);
+           const ids=[...new Set([...Object.keys(p.positions),...(p.scanIds.length?(rank.length?rank.map(a=>a.id):p.scanIds.slice(0,10)):PAPER_ASSETS.filter(a=>p.markets.includes(a.kind)).map(a=>a.id))])];
+           const targets=ids.map(id=>paperAllAssets(p).find(a=>a.id===id)).filter(Boolean);
+           let count=0,notice="";
+           try{
+            const fx=await paperGetFx(p);notice=fx.notice;
+            for(const a of targets){try{await paperFetchAsset(p,a,fx);count++;}catch(e){p.errors[a.id]=e.message;}paperStatus="Cours actualisés : "+count+" / "+targets.length;if(tab==="markets")render();}
+            const held=Object.keys(p.positions);if(held.length&&held.every(k=>paperUsable(p,k)))paperRecord(p);
+           }catch(e){notice=e.message;}
+           finally{busy=false;paperStatus="Actualisation : "+new Date().toLocaleString("fr-FR")+" · "+count+"/"+targets.length+" disponibles"+(notice?" · "+notice:"");save();render();toast(paperStatus);}
           }
+          window.onAppResume=()=>{if(mode==="real"&&paperState.autoRefresh&&apiKey&&!busy)paperRefresh(true);};
           function paperApply(){
            const p=paperState,cap=Number($("pcapital").value),goal=Number($("pgoal").value),loss=Number($("ploss").value),days=Number($("pdays").value),profile=$("prisk").value,markets=[...document.querySelectorAll('[name="pmarket"]:checked')].map(e=>e.value);
            if(!Number.isFinite(cap)||cap<10||cap>1e7||!Number.isFinite(goal)||goal<.1||goal>100||!Number.isFinite(loss)||loss<.5||loss>30||!markets.length)throw Error("Vérifie les montants, pourcentages et marchés.");
-           if(cap!==p.capital||days!==p.days){if(p.trades.length&&!confirm("Recommencer uniquement le portefeuille utilisant les cours réels ?"))return;paperState=paperFresh(cap,profile,goal,days,loss,markets);}
+           if(cap!==p.capital||days!==p.days){if(p.trades.length&&!confirm("Recommencer uniquement le portefeuille utilisant les cours réels ?"))return;paperState=paperFresh(cap,profile,goal,days,loss,markets);paperState.autoRefresh=p.autoRefresh;}
            else Object.assign(p,{profile,goal,loss,markets});
            save();go("markets");
           }
@@ -419,6 +463,172 @@ jobs:
           const fallback=e.paperMark(e.PAPER_ASSETS[0],equity,ref,now,"BCE via Frankfurter");assert.equal(fallback.price,100);assert.equal(fallback.fxSource,"BCE via Frankfurter");
           console.log("Tests du format de devise, diagnostic de quota et source BCE réussis.");
           MONTRADING_END
+          cat > app/src/main/assets/discovery.js <<'MONTRADING_END'
+          "use strict";
+          // Catalogued instruments, rotating sample (not exhaustive). Prices always fetched from source.
+          const DISC_GROUPS=[
+           {id:"nasdaq",kind:"Actions",name:"Actions NASDAQ"},
+           {id:"nyse",kind:"Actions",name:"Actions NYSE"},
+           {id:"france",kind:"Actions",name:"Actions France"},
+           {id:"germany",kind:"Actions",name:"Actions Allemagne"},
+           {id:"netherlands",kind:"Actions",name:"Actions Pays-Bas"},
+           {id:"italy",kind:"Actions",name:"Actions Italie"},
+           {id:"etfs",kind:"ETF",name:"ETF internationaux"},
+           {id:"crypto",kind:"Crypto",name:"Cryptomonnaies"},
+           {id:"forex",kind:"Forex",name:"Devises"},
+           {id:"commodities",kind:"Matières premières",name:"Matières premières"}
+          ];
+          function discoveryInit(p){p.dynamicAssets||={};p.scanIds||=[];p.scanOffsets||={};p.contexts||={};p.requestTimes||=[];p.scanRound||=0;p.scanInfo||={};return p;}
+          function catalogCandidates(res,group){
+           if(!Array.isArray(res?.data))throw Error(paperProviderError(res));
+           const out=[],seen=new Set();
+           for(const r of res.data){
+            const symbol=String(r.symbol||"").toUpperCase().trim(),exchange=String(r.exchange||"").trim(),name=String(r.name||r.currency_base||symbol).slice(0,120),kind=group.kind;
+            if(!/^[A-Z0-9][A-Z0-9.\/_-]{0,29}$/.test(symbol)||exchange.length>65||/[|\u0000-\u001f]/.test(exchange))continue;
+            const pair=symbol.split("/"),currency=paperCurrency(r.currency||r.currency_quote||pair[1]);
+            if(!["USD","EUR"].includes(currency))continue;
+            if(kind==="Actions"&&r.type&&!/common stock|depositary receipt|ordinary share/i.test(r.type))continue;
+            if(kind==="ETF"&&/leveraged|\binverse\b|\b[234]x\b|short daily/i.test(name))continue;
+            if((kind==="Actions"||kind==="ETF")&&!exchange)continue;
+            if(kind==="Forex"&&(pair.length!==2||pair[0]==="EUR"||symbol==="USD/EUR"||!["Major","Minor"].includes(String(r.currency_group||""))))continue;
+            if(PAPER_ASSETS.some(a=>a.symbol===symbol))continue;
+            const ex=kind==="Actions"||kind==="ETF"?exchange:"";
+            const id="D:"+encodeURIComponent(kind)+":"+encodeURIComponent(symbol)+":"+encodeURIComponent(ex);
+            if(seen.has(id))continue;seen.add(id);
+            out.push({id,symbol,name,kind,exchange:ex,currency,unit:kind==="Actions"?"action":kind==="ETF"?"part":kind==="Forex"||kind==="Crypto"?pair[0]:"unité de référence"});
+           }
+           return out.sort((a,b)=>a.symbol.localeCompare(b.symbol)||a.exchange.localeCompare(b.exchange));
+          }
+          function discoverySelection(p,group,assets,n){
+           if(!assets.length)return [];
+           const offset=(p.scanOffsets[group.id]||0)%assets.length,out=[];
+           for(let i=0;i<Math.min(n,assets.length);i++)out.push(assets[(offset+i)%assets.length]);
+           p.scanOffsets[group.id]=(offset+out.length)%assets.length;return out;
+          }
+          function discoveryRank(p,metricsFn,now=Date.now()){
+           const eligible=paperAllAssets(p).filter(a=>p.scanIds.includes(a.id)&&p.markets.includes(a.kind));
+           const rem=Math.max(1,p.days-paperElapsed(p,now));
+           return eligible.map(a=>{
+            const m=p.marks[a.id],raw=m&&metricsFn(m.values,rem,p.goal,p.loss),ctx=p.contexts[a.id]?.impact||"Neutre";
+            const net=x=>((1+x/100)*(1-.002)**2-1)*100;
+            let stat=raw?{...raw,base:net(raw.base),down:net(raw.down),up:net(raw.up)}:null;
+            if(stat){stat.fits=stat.base>=p.goal&&stat.down>=-p.loss;stat.score=stat.base/(Math.max(1,-stat.down)+1);}
+            // Compare only observations from current scan, no claims of calibrated expected return.
+            const liquid=(a.kind!=="Actions"&&a.kind!=="ETF")||Number(m?.turnover)>=100000;return {...a,m,stat,ctx,liquid,ready:paperUsable(p,a.id,now),compatible:!!stat&&stat.fits&&ctx!=="Défavorable"&&liquid};
+           }).filter(a=>a.m&&a.stat&&!p.errors[a.id]&&now-Date.parse(a.m.date+"T00:00:00Z")<=PAPER_MAX_AGE&&now-Date.parse(a.m.fxDate+"T00:00:00Z")<=PAPER_MAX_AGE)
+           .sort((a,b)=>Number(b.compatible)-Number(a.compatible)||Number(b.stat.down>=-p.loss)-Number(a.stat.down>=-p.loss)||Number(b.liquid)-Number(a.liquid)||Number(a.ctx==="Défavorable")-Number(b.ctx==="Défavorable")||b.stat.score-a.stat.score||a.symbol.localeCompare(b.symbol)).slice(0,10);
+          }
+          if(typeof module!=="undefined"){const e=require("./paper-engine");Object.assign(global,e);global.PAPER_ASSETS=e.PAPER_ASSETS;global.PAPER_MAX_AGE=4*86400000;global.paperCurrency=e.paperCurrency;global.paperProviderError=e.paperProviderError;module.exports={DISC_GROUPS,discoveryInit,catalogCandidates,discoverySelection,discoveryRank};}
+          MONTRADING_END
+          cat > app/src/main/assets/discovery-ui.js <<'MONTRADING_END'
+          "use strict";
+          let scanCancelled=false,scanRunning=false,scanNews=[],scanWeather=null,scanContextStatus="";
+          const pause=ms=>new Promise(r=>setTimeout(r,ms));
+          async function paperRateRequest(p,type,arg,key){
+           if(scanCancelled&&scanRunning)throw Error("Recherche arrêtée.");
+           for(;;){
+            const now=Date.now();p.requestTimes=p.requestTimes.filter(t=>now-t<86400000);
+            if(p.requestTimes.length>=750)throw Error("Limite locale de 750 appels sur 24 h atteinte.");
+            const minute=p.requestTimes.filter(t=>now-t<61000);
+            if(minute.length<7)break;
+            paperStatus="Pause quota API · "+Math.ceil((61000-(now-minute[0]))/1000)+" s avant la suite.";
+            if(tab==="markets"&&mode==="real")render();
+            await pause(1000);if(scanCancelled&&scanRunning)throw Error("Recherche arrêtée.");
+           }
+           p.requestTimes.push(Date.now());save();return request(type,arg,key);
+          }
+          async function paperGetFx(p){
+           let fx=[],source="Twelve Data",notice="";
+           try{fx=paperRows(await paperRateRequest(p,"prices","EUR/USD",apiKey),"EUR/USD");if(Date.now()-fx.at(-1).time>PAPER_MAX_AGE)throw Error("Taux ancien.");}
+           catch(e){notice="Twelve Data EUR/USD : "+e.message;try{fx=paperFxRows(await request("fxfallback","EUR/USD",""));if(Date.now()-fx.at(-1).time>PAPER_MAX_AGE)throw Error("Taux BCE ancien.");source="BCE via Frankfurter";}catch(f){fx=[];notice+=" · BCE : "+f.message;}}
+           return {fx,source,notice};
+          }
+          async function paperFetchAsset(p,a,fx){
+           const rows=a.id==="FX"?fx.fx:paperRows(await paperRateRequest(p,a.id.startsWith("D:")?"dynamicprice":"prices",a.id.startsWith("D:")?a.symbol+"|"+a.exchange:a.symbol,apiKey),a.symbol,a.currency||"USD",a.exchange||"");
+           p.marks[a.id]=paperMark(a,rows,fx.fx,Date.now(),fx.source);delete p.errors[a.id];return !!p.marks[a.id];
+          }
+          function paperSetKey(){
+           if($("api"))apiKey=$("api").value.trim();
+           if($("autoKey")){
+            if($("autoKey").checked&&apiKey){if(window.Native?.rememberApiKey?.(apiKey)){paperState.autoRefresh=true;}else{paperState.autoRefresh=false;toast("Clé non mémorisée : stockage sécurisé indisponible.");}}
+            else{paperState.autoRefresh=false;window.Native?.forgetApiKey?.();}
+            save();
+           }
+          }
+          function discoveryGroups(p){
+           const round=Math.max(0,(p.scanRound||1)-1),us=[DISC_GROUPS[0],DISC_GROUPS[1]],eu=DISC_GROUPS.slice(2,6);
+           const groups=[];
+           if(p.markets.includes("Actions"))groups.push(us[round%us.length],eu[round%eu.length]);
+           for(const g of DISC_GROUPS.slice(6))if(p.markets.includes(g.kind))groups.push(g);
+           return groups;
+          }
+          async function discoverMarkets(){
+           if(busy)return;paperSetKey();if(!apiKey){toast("Saisis ta clé Twelve Data.");return;}
+           const p=discoveryInit(paperState);scanRunning=true;scanCancelled=false;busy=true;p.lastAttempt=Date.now();
+           p.scanIds=[];p.scanRound=(p.scanRound||0)+1;
+           const groups=discoveryGroups(p);let tried=0,ok=0,found=0;const failures=[];const target=24;
+           p.scanInfo={tried,ok,found,failures,started:Date.now(),complete:false};paperStatus="Recherche des instruments disponibles…";save();render();
+           try{
+            const fx=await paperGetFx(p);if(fx.notice)failures.push(fx.notice);
+            p.catalogWindows||={};
+            for(let gi=0;gi<groups.length&&!scanCancelled;gi++){
+             const group=groups[gi];let sample=[];
+             try{
+              const offset=p.catalogWindows[group.id]||0;
+              paperStatus="Catalogue : "+group.name;if(tab==="markets")render();
+              const res=await paperRateRequest(p,"catalog",group.id+"|"+offset,apiKey);
+              const candidates=catalogCandidates(res,group);found+=candidates.length;
+              p.catalogWindows[group.id]=(offset+800)%Math.max(1,Number(res.total)||candidates.length||1);
+              sample=discoverySelection(p,group,candidates,Math.max(1,Math.floor(target/groups.length)+(gi<target%groups.length?1:0)));
+              if(!sample.length)failures.push(group.name+" : aucun instrument EUR/USD compatible.");
+             }catch(e){failures.push(group.name+" : "+e.message);continue;}
+             for(const a of sample){
+              if(scanCancelled)break;
+              tried++;p.dynamicAssets[a.id]=a;
+              try{await paperFetchAsset(p,a,fx);p.scanIds.push(a.id);ok++;}
+              catch(e){p.errors[a.id]=e.message;if(failures.length<18)failures.push(a.symbol+" : "+e.message);}
+              p.scanInfo={tried,ok,found,failures,started:p.scanInfo.started,complete:false};paperStatus="Analyse "+tried+"/"+target+" · "+ok+" cours valides";save();if(tab==="markets")render();
+             }
+            }
+            if(!scanCancelled){paperStatus="Veille des actualités et de la météo…";if(tab==="markets")render();
+             scanNews=[];scanWeather=null;scanContextStatus="";
+             for(const topic of ["geo","ma","energy"]){if(scanCancelled)break;try{const r=await request("news",topic);if(Array.isArray(r.articles))scanNews.push(...r.articles.slice(0,8));}catch(e){scanContextStatus+=" Actualités "+topic+" indisponibles.";}}
+             news=scanNews;try{const r=await request("weather","0");if(r.daily?.time)scanWeather={date:r.daily.time[0],temp:r.daily.temperature_2m_max?.[0],rain:r.daily.precipitation_sum?.[0],wind:r.daily.wind_speed_10m_max?.[0]};}catch(e){scanContextStatus+=" Météo indisponible.";}
+            }
+           }catch(e){failures.push(e.message);}
+           finally{
+            const held=Object.keys(p.positions),keep=new Set([...p.scanIds,...held,...p.trades.map(t=>t.id)]);
+            for(const id of Object.keys(p.dynamicAssets))if(!keep.has(id)){delete p.dynamicAssets[id];delete p.marks[id];delete p.errors[id];}
+            p.scanInfo={tried,ok,found,failures,started:p.scanInfo.started,finished:Date.now(),complete:!scanCancelled};
+            paperStatus=(scanCancelled?"Recherche arrêtée":"Recherche terminée")+" · "+ok+" cours valides sur "+tried+" analysés.";
+            scanRunning=false;busy=false;save();render();toast(paperStatus);
+           }
+          }
+          function discoveryPanel(p){
+           const rank=discoveryRank(p,metrics),si=p.scanInfo||{};
+           return '<section class="section"><h3>Recherche dynamique · Top 10</h3><p class="muted">Exploration progressive des catalogues autorisés par Twelve Data. Environ 24 instruments par recherche, rotation des marchés et respect des quotas. Ce n’est pas un balayage exhaustif.</p>'+button(busy?"Recherche / actualisation en cours":"Rechercher les 10 meilleurs candidats","discover",busy?"disabled":"",'full')+(scanRunning?button("Arrêter la recherche","stopScan","","secondary full"):"")+(si.tried!==undefined?'<p class="muted">'+si.found+' instruments présélectionnés · '+si.tried+' analysés · '+si.ok+' disponibles · '+rank.length+' classés.</p>':'')+(scanContextStatus?'<p class="muted">'+esc(scanContextStatus)+'</p>':"")+(si.failures?.length?'<details><summary>Disponibilité des données</summary>'+si.failures.map(e=>'<p class="muted">'+esc(e)+'</p>').join("")+'</details>':'')+'<p class="muted">Priorité aux scénarios compatibles avec gain/risque, puis au rapport rendement/risque historique. Aucun rendement garanti. Les actifs déjà détenus restent dans le portefeuille.</p></section>';
+          }
+          function discoveryContextCard(a,p){
+           
+           const terms=[a.symbol.split("/")[0].toLowerCase(),a.name.split(" ")[0].toLowerCase()].filter(t=>t.length>=4);
+           const articles=scanNews.filter(x=>terms.some(t=>String(x.title||"").toLowerCase().includes(t))).slice(0,2);
+           const current=p.contexts[a.id]?.impact||"Neutre";
+           return '<details><summary>Contexte actualités / météo</summary>'+(articles.length?articles.map(n=>'<p class="muted">'+esc(n.title)+' · '+esc(n.domain)+'</p>').join(""):'<p class="muted">Aucun rapprochement lexical fiable dans les titres collectés.</p>')+(scanWeather?'<p class="muted">Météo Europe du Nord (Open-Meteo) · '+esc(scanWeather.date)+' · '+esc(scanWeather.temp)+' °C, '+esc(scanWeather.rain)+' mm. Pas de lien causal établi.</p>':'')+'<label for="ctxreal-'+esc(a.id)+'">Impact vérifié manuellement</label><select id="ctxreal-'+esc(a.id)+'" data-realcontext="'+esc(a.id)+'">'+["Neutre","Favorable","Défavorable"].map(v=>'<option '+(v===current?"selected":"")+'>'+v+'</option>').join("")+'</select><p class="muted">L’impact défavorable dépriorise le candidat. Vérifie les sources dans Veille ; les titres ne constituent pas une analyse automatique.</p></details>';
+          }
+          MONTRADING_END
+          cat > discovery-test.js <<'MONTRADING_END'
+          const assert=require("node:assert/strict");const e=require("./app/src/main/assets/paper-engine"),d=require("./app/src/main/assets/discovery"),old=require("./app/src/main/assets/engine");
+          const p=d.discoveryInit(e.paperFresh()),group=d.DISC_GROUPS[0],now=Date.now(),date=i=>new Date(now-i*86400000).toISOString().slice(0,10);
+          const records=Array.from({length:24},(_,i)=>({symbol:"ST"+i,name:"Company "+i,currency:i%2?"EUR":"USD",exchange:"NASDAQ",type:"Common Stock"}));
+          const a=d.catalogCandidates({data:[...records,{symbol:"WRONG",currency:"JPY",exchange:"NASDAQ",type:"Common Stock"}]},group);assert.equal(a.length,24);
+          const first=d.discoverySelection(p,group,a,5);const second=d.discoverySelection(p,group,a,5);assert(!first.some(x=>second.some(y=>x.id===y.id)));
+          const fx=e.paperRows({meta:{symbol:"EUR/USD",currency_quote:"USD"},values:Array.from({length:60},(_,i)=>({datetime:date(i),close:1.25}))},"EUR/USD");
+          for(const asset of a){p.dynamicAssets[asset.id]=asset;const rows=e.paperRows({meta:{symbol:asset.symbol,currency:asset.currency,exchange:asset.exchange},values:Array.from({length:50},(_,i)=>({datetime:date(i),close:100-i*.1}))},asset.symbol,asset.currency,asset.exchange);p.marks[asset.id]=e.paperMark(asset,rows,fx,now);p.scanIds.push(asset.id);}
+          assert.equal(d.discoveryRank(p,old.metrics).length,10);
+          const eur=a.find(x=>x.currency==="EUR");assert.equal(p.marks[eur.id].price,100);assert.throws(()=>e.paperRows({meta:{symbol:eur.symbol,currency:"EUR",exchange:"WRONG"},values:[]},eur.symbol,"EUR","NASDAQ"),/Place/);
+          const profiles={"Modéré":{allocation:.3}};e.paperBuy(p,eur.id,10,old.metrics,profiles,now);const qty=p.positions[eur.id].qty;const cash=p.cash;p.scanIds=second.filter(x=>x.id!==eur.id).map(x=>x.id);assert.equal(p.positions[eur.id].qty,qty);assert.equal(p.cash,cash);assert(e.paperAllAssets(p).some(x=>x.id===eur.id));e.paperSell(p,eur.id,now);assert(!p.positions[eur.id]);
+          console.log("Top 10, rotation, conversion EUR, contrôle de place et maintien des positions : OK.");
+          MONTRADING_END
           cat > test.js <<'MONTRADING_END'
           const assert=require("node:assert/strict");const e=require("./app/src/main/assets/engine");
           let s=e.fresh(1000,"Modéré",5,30,7);assert.equal(e.equity(s),1000);
@@ -439,6 +649,9 @@ jobs:
           node --check app/src/main/assets/paper-ui.js
           node --check app/src/main/assets/paper-engine.js
           node paper-test.js
+          node --check app/src/main/assets/discovery.js
+          node --check app/src/main/assets/discovery-ui.js
+          node discovery-test.js
       - name: Installer SDK
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
@@ -467,9 +680,9 @@ jobs:
           keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1 > expected.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > actual.txt
           diff -i expected.txt actual.txt
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep "package: name='fr.montradingia' versionCode='4' versionName='1.0.3'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep "package: name='fr.montradingia' versionCode='5' versionName='1.0.4'"
       - uses: actions/upload-artifact@v4
         with:
-          name: MonTradingIA-V4
+          name: MonTradingIA-V5
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
