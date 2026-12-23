@@ -3,9 +3,9 @@
 # Dépôt : reuletl/Reuletl-wanadoo.fr
 # Branche : main
 # Workflow : .github/workflows/nouveau.yml
-# Version cible : 1.0.2 (versionCode 3)
-# Modifications : Simulation au dernier cours réel disponible, conversion réelle EUR/USD, portefeuille distinct et blocage des données obsolètes. Aucun ordre réel. Utilise le secret de signature MAIL_SIGNING_KEY déjà prévu par Ma Messagerie.
-name: Mon Trading IA V1.0.2
+# Version cible : 1.0.3 (versionCode 4)
+# Modifications : Compatibilité des noms de devises Twelve Data, diagnostic EUR/USD détaillé et taux BCE de secours via Frankfurter. Aucun ordre réel. Utilise le secret de signature MAIL_SIGNING_KEY déjà prévu par Ma Messagerie.
+name: Mon Trading IA V1.0.3
 'on':
   push:
     branches: [main]
@@ -47,7 +47,7 @@ jobs:
           android {
            namespace 'fr.montradingia'
            compileSdk 35
-           defaultConfig { applicationId 'fr.montradingia'; minSdk 26; targetSdk 34; versionCode 3; versionName '1.0.2' }
+           defaultConfig { applicationId 'fr.montradingia'; minSdk 26; targetSdk 34; versionCode 4; versionName '1.0.3' }
            signingConfigs { permanent { storeFile file(System.getProperty("user.home") + "/.android/debug.keystore"); storePassword "android"; keyAlias "androiddebugkey"; keyPassword "android" } }
            buildTypes { debug { signingConfig signingConfigs.permanent } }
            compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -86,6 +86,11 @@ jobs:
            @Override protected void onDestroy(){worker.shutdownNow();if(web!=null){web.removeJavascriptInterface("Native");web.destroy();web=null;}super.onDestroy();}
            private String enc(String x)throws Exception{return URLEncoder.encode(x,"UTF-8");}
            private String url(String type,String arg,String key)throws Exception{
+            if("fxfallback".equals(type)){
+             if(!"EUR/USD".equals(arg))throw new IllegalArgumentException("Paire invalide.");
+             String start=java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(130).toString();
+             return "https://api.frankfurter.dev/v2/rates?base=EUR&quotes=USD&providers=ecb&from="+start;
+            }
             if("prices".equals(type)){
              if(!arg.matches("AAPL|SPY|BTC/USD|XAU/USD|EUR/USD|WTI")||!key.matches("[A-Za-z0-9_-]{1,128}"))throw new IllegalArgumentException("Clé ou symbole invalide.");
              return "https://api.twelvedata.com/time_series?interval=1day&outputsize=81&symbol="+enc(arg)+"&apikey="+enc(key);
@@ -109,7 +114,7 @@ jobs:
            }
            private String get(String url)throws Exception{
             HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
-            c.setConnectTimeout(12000);c.setReadTimeout(18000);c.setInstanceFollowRedirects(false);c.setRequestProperty("Accept","application/json");c.setRequestProperty("User-Agent","MonTradingIA/1.0.2");
+            c.setConnectTimeout(12000);c.setReadTimeout(18000);c.setInstanceFollowRedirects(false);c.setRequestProperty("Accept","application/json");c.setRequestProperty("User-Agent","MonTradingIA/1.0.3");
             try{
              int code=c.getResponseCode();if(code!=200)throw new IOException("Service externe : HTTP "+code+" (quota, clé ou disponibilité).");
              try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
@@ -149,7 +154,7 @@ jobs:
           MONTRADING_END
           cat > app/src/main/assets/index.html <<'MONTRADING_END'
           <!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><title>Mon Trading IA</title><link rel="stylesheet" href="style.css"></head><body>
-          <header><div class="brand"><div class="mark">↗</div><div><h1>Mon Trading IA</h1><p>V1.0.2 · Laboratoire de stratégie</p></div></div><span class="pill">SIMULATION</span></header>
+          <header><div class="brand"><div class="mark">↗</div><div><h1>Mon Trading IA</h1><p>V1.0.3 · Laboratoire de stratégie</p></div></div><span class="pill">SIMULATION</span></header>
           <main id="main"></main>
           <nav id="nav" aria-label="Navigation"><button data-tab="strategy"><span>◉</span>Stratégie</button><button data-tab="markets"><span>↗</span>Marchés</button><button data-tab="wallet"><span>▤</span>Portefeuille</button><button data-tab="watch"><span>◎</span>Veille</button></nav>
           <div id="toast" role="status" aria-live="polite"></div><script src="engine.js"></script><script src="paper-engine.js"></script><script src="paper-ui.js"></script><script src="app.js"></script></body></html>
@@ -273,13 +278,26 @@ jobs:
           function paperFresh(capital=1000,profile="Modéré",goal=5,days=30,loss=7,markets=["Actions","ETF","Crypto","Matières premières","Forex"]){
            return {capital,cash:capital,profile,goal,days,loss,markets:[...markets],start:Date.now(),positions:{},marks:{},trades:[],history:[{time:Date.now(),value:capital}],peak:capital,maxDrawdown:0,lastAttempt:0,errors:{}};
           }
+          function paperCurrency(v){const c=String(v||"").toUpperCase().replace(/[^A-Z]/g,"");if(["USD","USDOLLAR","UNITEDSTATESDOLLAR","AMERICANDOLLAR"].includes(c))return "USD";if(["EUR","EURO","EUROS"].includes(c))return "EUR";return c;}
+          function paperProviderError(res){
+           const n=Number(res?.code);
+           if(n===401)return "Clé API refusée (401). Vérifie ta clé Twelve Data.";
+           if(n===403)return "Accès non autorisé (403). Abonnement ou droits à vérifier.";
+           if(n===429)return "Quota API atteint (429). Réessaie plus tard.";
+           if(n===404)return "Instrument indisponible (404).";
+           if(n===400)return "Requête rejetée (400). Symbole ou offre à vérifier.";
+           if(n>=500)return "Service Twelve Data indisponible ("+n+").";
+           return "Réponse Twelve Data sans série exploitable.";
+          }
           function paperRows(res,symbol){
-           if(!res||!Array.isArray(res.values)||res.status==="error")throw Error("Cours indisponible : symbole, offre ou quota à vérifier.");
+           if(!res||!Array.isArray(res.values)||res.status==="error")throw Error(paperProviderError(res));
            const m=res.meta||{}, actual=String(m.symbol||"").toUpperCase();
            if(actual!==symbol)throw Error("Symbole source non confirmé.");
-           const quote=String(m.currency_quote||m.currency||"").toUpperCase();
-           if(quote!=="USD")throw Error("Devise de cotation non confirmée (USD attendu).");
-           if(symbol==="EUR/USD"&&m.currency_base&&String(m.currency_base).toUpperCase()!=="EUR")throw Error("Paire de change non confirmée.");
+           const quote=paperCurrency(m.currency_quote||m.currency);
+           // A confirmed pair explicitly names its quote currency even if metadata is absent.
+           const pair=symbol.split("/");
+           if((quote&&quote!=="USD")||(!quote&&!(pair.length===2&&pair[1]==="USD")))throw Error("Devise de cotation non confirmée (USD attendu).");
+           if(symbol==="EUR/USD"&&m.currency_base&&paperCurrency(m.currency_base)!=="EUR")throw Error("Paire de change non confirmée.");
            const today=Date.now(), rows=new Map();
            for(const x of res.values){
             const date=String(x.datetime||"").slice(0,10),time=Date.parse(date+"T00:00:00Z"),close=Number(x.close);
@@ -289,7 +307,12 @@ jobs:
            if(!result.length)throw Error("Aucun cours valide.");
            return result;
           }
-          function paperMark(asset,rows,fx,now=Date.now()){
+          function paperFxRows(res){
+           if(!Array.isArray(res))throw Error("Réponse de la source de secours non valide.");
+           const values=res.filter(r=>r.base==="EUR"&&r.quote==="USD").map(r=>({datetime:r.date,close:r.rate}));
+           return paperRows({meta:{symbol:"EUR/USD",currency_base:"EUR",currency_quote:"USD"},values},"EUR/USD");
+          }
+          function paperMark(asset,rows,fx,now=Date.now(),fxSource="Twelve Data"){
            const latest=rows[rows.length-1], rate=fx[fx.length-1];
            if(!latest||!rate||now-latest.time>PAPER_MAX_AGE||now-rate.time>PAPER_MAX_AGE)throw Error("Cours ou taux de change trop ancien.");
            const price=asset.id==="FX"?1/rate.close:latest.close/rate.close;
@@ -297,7 +320,7 @@ jobs:
            let values=[];
            if(asset.id==="FX")values=fx.map(r=>1/r.close);
            else for(const row of rows){let r;for(const f of fx){if(f.time<=row.time)r=f;else break;}if(r&&row.time-r.time<=PAPER_MAX_AGE)values.push(row.close/r.close);}
-           return {price,native:asset.id==="FX"?rate.close:latest.close,date:latest.date,fxDate:rate.date,rate:rate.close,values,updatedAt:now};
+           return {price,native:asset.id==="FX"?rate.close:latest.close,date:latest.date,fxDate:rate.date,rate:rate.close,values,updatedAt:now,fxSource,source:asset.id==="FX"?fxSource:"Twelve Data"};
           }
           function paperUsable(p,id,now=Date.now()){
            const m=p.marks[id];return !!m&&!p.errors[id]&&now-m.updatedAt<=PAPER_REFRESH_AGE&&now-Date.parse(m.date+"T00:00:00Z")<=PAPER_MAX_AGE&&now-Date.parse(m.fxDate+"T00:00:00Z")<=PAPER_MAX_AGE;
@@ -326,38 +349,42 @@ jobs:
            if(exposure+amount*Math.max(0,-stat.down)/100+2*PAPER_FEE*amount>Math.max(0,value-p.capital*(1-p.loss/100)))throw Error("Budget de perte de scénario dépassé.");
            const qty=amount*(1-PAPER_FEE)/m.price;
            pos.qty+=qty;pos.cost+=amount;p.positions[id]=pos;p.cash-=amount;
-           p.trades.unshift({id,side:"Achat",time:now,price:m.price,date:m.date,fxDate:m.fxDate,quantity:qty,amount,fee:amount*PAPER_FEE});paperRecord(p,now);
+           p.trades.unshift({id,side:"Achat",time:now,price:m.price,date:m.date,fxDate:m.fxDate,source:m.source||"Twelve Data",fxSource:m.fxSource||"Twelve Data",quantity:qty,amount,fee:amount*PAPER_FEE});paperRecord(p,now);
           }
           function paperSell(p,id,now=Date.now()){
            const pos=p.positions[id];if(!pos)throw Error("Aucune position.");
            if(!paperUsable(p,id,now))throw Error("Actualise le cours avant la vente fictive.");
            const m=p.marks[id],gross=pos.qty*m.price,net=gross*(1-PAPER_FEE);p.cash+=net;delete p.positions[id];
-           p.trades.unshift({id,side:"Vente",time:now,price:m.price,date:m.date,fxDate:m.fxDate,quantity:pos.qty,amount:net,fee:gross*PAPER_FEE,pnl:net-pos.cost});paperRecord(p,now);
+           p.trades.unshift({id,side:"Vente",time:now,price:m.price,date:m.date,fxDate:m.fxDate,source:m.source||"Twelve Data",fxSource:m.fxSource||"Twelve Data",quantity:pos.qty,amount:net,fee:gross*PAPER_FEE,pnl:net-pos.cost});paperRecord(p,now);
           }
-          if(typeof module!=="undefined")module.exports={PAPER_ASSETS,paperFresh,paperRows,paperMark,paperUsable,paperEquity,paperRecord,paperDrawdown,paperElapsed,paperBuy,paperSell};
+          if(typeof module!=="undefined")module.exports={PAPER_ASSETS,paperFresh,paperRows,paperFxRows,paperMark,paperUsable,paperEquity,paperRecord,paperDrawdown,paperElapsed,paperBuy,paperSell};
           MONTRADING_END
           cat > app/src/main/assets/paper-ui.js <<'MONTRADING_END'
           "use strict";
           function paperModeSwitch(){return '<div class="section"><h3>Type de simulation</h3><div class="actions">'+button("Cours réels · argent virtuel","mode",'data-mode="real"',mode==="real"?"":"secondary")+button("Scénarios fictifs","mode",'data-mode="demo"',mode==="demo"?"":"secondary")+'</div><p class="muted">Les deux portefeuilles sont indépendants. Aucun ordre réel.</p></div>';}
           function paperSummary(){const p=paperState,e=paperEquity(p),change=(e/p.capital-1)*100,held=Object.keys(p.positions),stale=held.some(k=>!paperUsable(p,k));return '<div class="section hero"><div class="muted">Valeur virtuelle nette'+(stale?" · estimation sur derniers cours connus":"")+'</div><div class="big">'+euro(e)+'</div><div class="row"><strong class="'+cls(change)+'">'+pct(change)+'</strong><span class="tag">Jour '+paperElapsed(p)+' / '+p.days+'</span></div>'+chart(p.history.map(h=>h.value))+'<div class="grid"><div class="tile"><small>Espèces</small><strong>'+euro(p.cash)+'</strong></div><div class="tile"><small>Objectif</small><strong>'+euro(p.capital*(1+p.goal/100))+'</strong></div></div>'+(stale?'<p class="warning">Des positions utilisent des cours non actualisés. La valeur et la performance ne sont pas garanties à cet instant.</p>':'')+'</div>';}
           function paperStrategy(){const p=paperState;return '<h2>Ta stratégie</h2>'+paperModeSwitch()+paperSummary()+'<div class="split"><section class="section"><h3>Paramètres · cours réels</h3><label for="pcapital">Capital virtuel (€)</label><input id="pcapital" type="number" min="10" max="10000000" value="'+p.capital+'"><label for="prisk">Profil de risque</label><select id="prisk">'+Object.keys(profiles).map(x=>'<option '+(x===p.profile?"selected":"")+'>'+x+'</option>').join("")+'</select><label for="ploss">Perte maximale souhaitée (%)</label><input id="ploss" type="number" min=".5" max="30" step=".5" value="'+p.loss+'"><label for="pgoal">Objectif de gain (%)</label><input id="pgoal" type="number" min=".1" max="100" step=".1" value="'+p.goal+'"><label for="pdays">Horizon calendaire</label><select id="pdays">'+[1,7,30,90,180,365].map(d=>'<option value="'+d+'" '+(d===p.days?"selected":"")+'>'+d+' jours</option>').join("")+'</select><p class="muted">L’objectif de gain n’est pas garanti. Le seuil de perte bloque uniquement les nouveaux achats.</p></section><section class="section"><h3>Marchés autorisés</h3>'+["Actions","ETF","Crypto","Matières premières","Forex"].map(m=>'<label class="choice"><input type="checkbox" name="pmarket" value="'+esc(m)+'" '+(p.markets.includes(m)?"checked":"")+'>'+esc(m)+'</label>').join("")+button("Appliquer","paperApply","","full")+'<p class="muted">Capital et durée ne sont modifiables qu’en recommençant la simulation si des opérations ont été effectuées.</p></section></div>';}
-          function paperConnect(){return '<section class="section"><h3>Connexion aux marchés</h3><p class="muted">Twelve Data · dernières barres journalières disponibles (éventuellement différées ou en cours), pas de cotation intraday garantie. Conversion EUR/USD réelle.</p><label for="api">Clé API Twelve Data (session uniquement)</label><input id="api" type="password" autocomplete="off" placeholder="Saisis ta clé">'+button(busy?"Actualisation en cours…":"Actualiser tous les cours","paperRefresh",busy?"disabled":"",'full')+button("Créer une clé API","twelveLink","","secondary full")+'<p class="muted">'+esc(paperStatus)+'</p><p class="muted">Offre gratuite : jusqu’à 8 crédits/min et 800/jour pour usage personnel selon les conditions du fournisseur. Certains actifs (notamment matières premières) peuvent être indisponibles. Aucun prix fictif de remplacement.</p></section>';}
-          function paperMarkets(){const p=paperState,remaining=Math.max(1,p.days-paperElapsed(p));const list=PAPER_ASSETS.filter(a=>p.markets.includes(a.kind)||p.positions[a.id]).map(a=>{let m=p.marks[a.id],stat=m?metrics(m.values,remaining,p.goal,p.loss):null;return {...a,m,stat,ready:paperUsable(p,a.id)};}).sort((a,b)=>(b.ready&&b.stat?b.stat.score:-Infinity)-(a.ready&&a.stat?a.stat.score:-Infinity));return '<h2>Marchés · cours réels</h2>'+paperConnect()+'<p class="muted">Instrument, cours source et conversion en euros. Les scénarios sont des extrapolations historiques non calibrées, pas des prévisions. Durée de scénario exprimée en séances, différente des jours calendaires de la stratégie.</p><div class="split">'+list.map(a=>'<section class="section"><div class="row"><span class="tag">'+esc(a.kind)+'</span><span class="tag">'+(a.ready?"Actualisé":a.m?"Ancien / indisponible":"Sans cours")+'</span></div><h3>'+esc(a.name)+' · '+esc(a.symbol)+'</h3>'+(a.m?'<div class="big">'+euro(a.m.price)+'</div><p class="muted">Par '+esc(a.unit)+' · '+(a.id==="FX"?"EUR/USD : "+a.m.native.toFixed(5):"Source : "+a.m.native.toLocaleString("fr-FR")+" USD")+' · Barre du '+esc(a.m.date)+' · EUR/USD du '+esc(a.m.fxDate)+'</p>':'<p class="muted">Aucune donnée de marché valide.</p>')+(p.errors[a.id]?'<p class="warning">'+esc(p.errors[a.id])+'</p>':'')+(a.stat&&a.ready?'<div class="grid"><div class="tile"><small>Scénario central</small><strong class="'+cls(a.stat.base)+'">'+pct(a.stat.base)+'</strong></div><div class="tile"><small>Défavorable</small><strong class="'+cls(a.stat.down)+'">'+pct(a.stat.down)+'</strong></div><div class="tile"><small>Volatilité / séance</small><strong>'+a.stat.vol.toFixed(2)+' %</strong></div><div class="tile"><small>Objectif / risque</small><strong>'+ (a.stat.fits?"Compatible scénario":"Non compatible")+'</strong></div></div>':'')+'<label for="pamt-'+a.id+'">Montant fictif (€)</label><input id="pamt-'+a.id+'" type="number" min="1" value="'+Math.max(1,Math.floor(Math.min(p.cash,paperEquity(p)*.1)))+'">'+button("Acheter virtuellement","paperBuy",'data-id="'+a.id+'" '+(!a.ready||!a.stat||!p.markets.includes(a.kind)||paperElapsed(p)>=p.days||busy?"disabled":""),'full')+'</section>').join("")+'</div><p class="muted">Le prix de transaction virtuel est le dernier prix disponible converti en EUR. Les frais réels, spreads, délais, dividendes, splits et contrats à terme ne sont pas reproduits intégralement.</p>';}
+          function paperConnect(){return '<section class="section"><h3>Connexion aux marchés</h3><p class="muted">Twelve Data · dernières barres journalières disponibles (éventuellement différées ou en cours), pas de cotation intraday garantie. Conversion EUR/USD réelle, avec secours BCE via Frankfurter.</p><label for="api">Clé API Twelve Data (session uniquement)</label><input id="api" type="password" autocomplete="off" placeholder="Saisis ta clé">'+button(busy?"Actualisation en cours…":"Actualiser tous les cours","paperRefresh",busy?"disabled":"",'full')+button("Créer une clé API","twelveLink","","secondary full")+'<p class="muted">'+esc(paperStatus)+'</p><p class="muted">Offre gratuite : jusqu’à 8 crédits/min et 800/jour pour usage personnel selon les conditions du fournisseur. Certains actifs (notamment matières premières) peuvent être indisponibles. Aucun prix fictif de remplacement.</p></section>';}
+          function paperMarkets(){const p=paperState,remaining=Math.max(1,p.days-paperElapsed(p));const list=PAPER_ASSETS.filter(a=>p.markets.includes(a.kind)||p.positions[a.id]).map(a=>{let m=p.marks[a.id],stat=m?metrics(m.values,remaining,p.goal,p.loss):null;return {...a,m,stat,ready:paperUsable(p,a.id)};}).sort((a,b)=>(b.ready&&b.stat?b.stat.score:-Infinity)-(a.ready&&a.stat?a.stat.score:-Infinity));return '<h2>Marchés · cours réels</h2>'+paperConnect()+'<p class="muted">Instrument, cours source et conversion en euros. Les scénarios sont des extrapolations historiques non calibrées, pas des prévisions. Durée de scénario exprimée en séances, différente des jours calendaires de la stratégie.</p><div class="split">'+list.map(a=>'<section class="section"><div class="row"><span class="tag">'+esc(a.kind)+'</span><span class="tag">'+(a.ready?"Actualisé":a.m?"Ancien / indisponible":"Sans cours")+'</span></div><h3>'+esc(a.name)+' · '+esc(a.symbol)+'</h3>'+(a.m?'<div class="big">'+euro(a.m.price)+'</div><p class="muted">Par '+esc(a.unit)+' · '+(a.id==="FX"?"EUR/USD : "+a.m.native.toFixed(5):"Source : "+a.m.native.toLocaleString("fr-FR")+" USD")+' · Barre du '+esc(a.m.date)+' · EUR/USD du '+esc(a.m.fxDate)+' · Source cours : '+esc(a.m.source||"Twelve Data")+' · Change : '+esc(a.m.fxSource||"Twelve Data")+'</p>':'<p class="muted">Aucune donnée de marché valide.</p>')+(p.errors[a.id]?'<p class="warning">'+esc(p.errors[a.id])+'</p>':'')+(a.stat&&a.ready?'<div class="grid"><div class="tile"><small>Scénario central</small><strong class="'+cls(a.stat.base)+'">'+pct(a.stat.base)+'</strong></div><div class="tile"><small>Défavorable</small><strong class="'+cls(a.stat.down)+'">'+pct(a.stat.down)+'</strong></div><div class="tile"><small>Volatilité / séance</small><strong>'+a.stat.vol.toFixed(2)+' %</strong></div><div class="tile"><small>Objectif / risque</small><strong>'+ (a.stat.fits?"Compatible scénario":"Non compatible")+'</strong></div></div>':'')+'<label for="pamt-'+a.id+'">Montant fictif (€)</label><input id="pamt-'+a.id+'" type="number" min="1" value="'+Math.max(1,Math.floor(Math.min(p.cash,paperEquity(p)*.1)))+'">'+button("Acheter virtuellement","paperBuy",'data-id="'+a.id+'" '+(!a.ready||!a.stat||!p.markets.includes(a.kind)||paperElapsed(p)>=p.days||busy?"disabled":""),'full')+'</section>').join("")+'</div><p class="muted">Le prix de transaction virtuel est le dernier prix disponible converti en EUR. Les frais réels, spreads, délais, dividendes, splits et contrats à terme ne sont pas reproduits intégralement.</p>';}
           function paperWallet(){const p=paperState;return '<h2>Portefeuille · cours réels</h2>'+paperSummary()+'<section class="section"><h3>Performance</h3><div class="grid"><div class="tile"><small>Perte max. observée</small><strong>'+paperDrawdown(p).toFixed(2)+' %</strong></div><div class="tile"><small>Gain net estimé</small><strong class="'+cls(paperEquity(p)-p.capital)+'">'+euro(paperEquity(p)-p.capital)+'</strong></div></div><p class="muted">Frais de simulation : 0,20 % à l’achat et à la vente. Les marchés évoluent selon leurs vraies cotations ; aucun bouton d’avance fictive ici.</p>'+button("Actualiser les cours","paperGo","","full")+'</section><section class="section"><h3>Positions</h3>'+(Object.keys(p.positions).length?Object.entries(p.positions).map(([id,pos])=>{let m=p.marks[id],net=pos.qty*m.price*(1-PAPER_FEE),asset=PAPER_ASSETS.find(a=>a.id===id);return '<div class="entry"><div class="row"><strong>'+esc(asset.name)+'</strong><strong>'+euro(net)+'</strong></div><p class="'+cls(net-pos.cost)+'">'+euro(net-pos.cost)+' net estimé</p><p class="muted">'+pos.qty.toLocaleString("fr-FR",{maximumFractionDigits:8})+' '+esc(asset.unit)+' · Barre du '+esc(m.date)+(paperUsable(p,id)?"":" · cours non actualisé")+'</p>'+button("Vendre toute la position","paperSell",'data-id="'+id+'" '+(!paperUsable(p,id)||busy?"disabled":""))+'</div>';}).join(""):'<p class="muted">Aucune position. Charge les cours dans Marchés avant le premier achat.</p>')+'</section><section class="section"><h3>Historique</h3>'+(p.trades.length?p.trades.map(t=>'<div class="entry"><div class="row"><strong>'+esc(t.side)+' · '+esc(PAPER_ASSETS.find(a=>a.id===t.id).name)+'</strong><strong>'+euro(t.amount)+'</strong></div><small>'+new Date(t.time).toLocaleString("fr-FR")+' · cours '+euro(t.price)+' du '+esc(t.date)+' · frais '+euro(t.fee)+(t.pnl!==undefined?" · Résultat "+euro(t.pnl):"")+'</small></div>').join(""):'<p class="muted">Aucune transaction.</p>')+button("Recommencer ce portefeuille","paperReset","","danger full")+'</section>';}
           async function paperRefresh(){
            if(busy)return;apiKey=$("api").value.trim();if(!apiKey){toast("Saisis une clé Twelve Data.");return;}
            const p=paperState,now=Date.now();if(now-p.lastAttempt<60000){toast("Attends une minute entre deux actualisations pour respecter les quotas API.");return;}
            busy=true;p.lastAttempt=now;paperStatus="Chargement du taux EUR/USD…";save();render();
-           const targets=PAPER_ASSETS.filter(a=>p.markets.includes(a.kind)||p.positions[a.id]);let fx;
+           const targets=PAPER_ASSETS.filter(a=>p.markets.includes(a.kind)||p.positions[a.id]);let fx,fxSource="Twelve Data",fxNotice="";
            try{fx=paperRows(await request("prices","EUR/USD",apiKey),"EUR/USD");if(Date.now()-fx[fx.length-1].time>PAPER_MAX_AGE)throw Error("Taux EUR/USD trop ancien.");}
-           catch(e){for(const a of targets)p.errors[a.id]="Conversion indisponible : "+e.message;paperStatus="Impossible de charger le taux EUR/USD.";busy=false;save();render();toast(paperStatus);return;}
+           catch(e){
+            fxNotice="Twelve Data : "+e.message;paperStatus=fxNotice+" — Essai du taux BCE…";if(tab==="markets"&&mode==="real")render();
+            try{fx=paperFxRows(await request("fxfallback","EUR/USD",""));if(Date.now()-fx[fx.length-1].time>PAPER_MAX_AGE)throw Error("Dernier taux BCE trop ancien.");fxSource="BCE via Frankfurter";}
+            catch(f){const detail=fxNotice+" · BCE : "+f.message;for(const a of targets)p.errors[a.id]=detail;paperStatus=detail;busy=false;save();render();toast("Taux EUR/USD indisponible. Détails affichés.");return;}
+           }
            let count=0;
            for(const a of targets){try{
             const rows=a.id==="FX"?fx:paperRows(await request("prices",a.symbol,apiKey),a.symbol);
-            p.marks[a.id]=paperMark(a,rows,fx);delete p.errors[a.id];count++;
-           }catch(e){p.errors[a.id]=e.message;}paperStatus="Cours chargés : "+count+" / "+targets.length;if(tab==="markets"&&mode==="real")render();}
+            p.marks[a.id]=paperMark(a,rows,fx,Date.now(),fxSource);delete p.errors[a.id];count++;
+           }catch(e){p.errors[a.id]=e.message;}paperStatus="Cours chargés : "+count+" / "+targets.length+" · Change : "+fxSource+(fxNotice?" · "+fxNotice:"");if(tab==="markets"&&mode==="real")render();}
            const held=Object.keys(p.positions);if(held.length&&held.every(k=>paperUsable(p,k)))paperRecord(p);
-           busy=false;paperStatus="Actualisation : "+new Date().toLocaleString("fr-FR")+" · "+count+"/"+targets.length+" disponibles.";save();render();toast(paperStatus);
+           busy=false;paperStatus="Actualisation : "+new Date().toLocaleString("fr-FR")+" · "+count+"/"+targets.length+" disponibles · Change : "+fxSource+(fxNotice?" · "+fxNotice:"");save();render();toast(paperStatus);
           }
           function paperApply(){
            const p=paperState,cap=Number($("pcapital").value),goal=Number($("pgoal").value),loss=Number($("ploss").value),days=Number($("pdays").value),profile=$("prisk").value,markets=[...document.querySelectorAll('[name="pmarket"]:checked')].map(e=>e.value);
@@ -384,6 +411,13 @@ jobs:
           p.errors.EQ="quota";assert(!e.paperUsable(p,"EQ",now));assert.throws(()=>e.paperBuy(p,"EQ",1,old.metrics,profiles,now));
           assert.throws(()=>e.paperMark(e.PAPER_ASSETS[0],equity,fx,now+8*86400000));
           console.log("Tests du portefeuille à cours réels : conversion, frais, actualisation, blocage cours périmés et contrôle source OK.");
+          const named=e.paperRows({meta:{symbol:"EUR/USD",currency_base:"Euro",currency_quote:"US Dollar"},values:[{datetime:date(0),close:"1.25"}]},"EUR/USD");assert.equal(named[0].close,1.25);
+          const noMeta=e.paperRows({meta:{symbol:"BTC/USD"},values:[{datetime:date(0),close:"100"}]},"BTC/USD");assert.equal(noMeta[0].close,100);
+          assert.throws(()=>e.paperRows({meta:{symbol:"EUR/USD",currency_base:"Euro",currency_quote:"British Pound"},values:[{datetime:date(0),close:"1.25"}]},"EUR/USD"),/Devise/);
+          assert.throws(()=>e.paperRows({status:"error",code:429},"EUR/USD"),/Quota/);
+          const ref=e.paperFxRows([{date:date(0),base:"EUR",quote:"USD",rate:1.25},{date:date(0),base:"USD",quote:"EUR",rate:.8}]);assert.equal(ref.length,1);assert.equal(ref[0].close,1.25);
+          const fallback=e.paperMark(e.PAPER_ASSETS[0],equity,ref,now,"BCE via Frankfurter");assert.equal(fallback.price,100);assert.equal(fallback.fxSource,"BCE via Frankfurter");
+          console.log("Tests du format de devise, diagnostic de quota et source BCE réussis.");
           MONTRADING_END
           cat > test.js <<'MONTRADING_END'
           const assert=require("node:assert/strict");const e=require("./app/src/main/assets/engine");
@@ -433,9 +467,9 @@ jobs:
           keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1 > expected.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > actual.txt
           diff -i expected.txt actual.txt
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep "package: name='fr.montradingia' versionCode='3' versionName='1.0.2'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep "package: name='fr.montradingia' versionCode='4' versionName='1.0.3'"
       - uses: actions/upload-artifact@v4
         with:
-          name: MonTradingIA-V3
+          name: MonTradingIA-V4
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
